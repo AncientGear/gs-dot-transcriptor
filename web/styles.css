@@ -185,6 +185,25 @@ body.pip .panel { block-size: 100dvh; }
 #lines-dst li.pending .text::after { content: "…"; color: var(--muted); }
 #lines-dst li.same .text { font-style: italic; }
 #lines-dst li.failed .text { color: var(--bad); font-size: .85rem; }
+#lines-dst li.merged .text { color: var(--muted); }
+
+/* The line being spoken: the stable prefix in normal type, the volatile tail
+   dimmed and italic, and a placeholder on the translation side to keep the
+   two columns aligned. */
+.lines li.partial .lang { opacity: .6; }
+#lines-src li.partial .tail { color: var(--muted); font-style: italic; }
+#lines-src li.partial .text { color: color-mix(in oklab, var(--text) 78%, var(--bg)); }
+#lines-dst li.partial .text { color: var(--muted); }
+
+/* Loading state: the play button says why it cannot be pressed yet. */
+.btn.play.loading { position: relative; }
+.btn.play.loading::after {
+  content: "cargando modelo";
+  margin-inline-start: .35rem;
+  font-size: .7rem;
+  font-weight: 400;
+  color: var(--muted);
+}
 
 .empty {
   position: absolute; inset: 3rem 0 0; margin: 0;

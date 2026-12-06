@@ -102,7 +102,13 @@ async def ws_endpoint(ws: WebSocket) -> None:
         async with send_lock:
             await ws.send_text(json.dumps(msg, ensure_ascii=False))
 
-    session = ListeningSession(settings=settings, stt=engines.stt, translator=engines.translator, send=send)
+    session = ListeningSession(
+        settings=settings,
+        stt=engines.stt,
+        translator=engines.translator,
+        send=send,
+        stt_status=lambda: engines.stt_status,
+    )
     await send({"type": "hello", **engines.status()})
     try:
         while True:
@@ -119,8 +125,8 @@ async def ws_endpoint(ws: WebSocket) -> None:
                     await send({"type": "error", "message": "invalid JSON"})
                     continue
                 if isinstance(msg, dict):
-                    if msg.get("type") == "stop":
-                        # Stop waits for pending work; keep receiving meanwhile.
+                    if msg.get("type") in ("stop", "pause"):
+                        # Both flush and wait for pending work; keep receiving meanwhile.
                         asyncio.create_task(session.handle_control(msg))
                     else:
                         await session.handle_control(msg)

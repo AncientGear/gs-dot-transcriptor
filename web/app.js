@@ -21,8 +21,10 @@ const LANG_LABEL = { en: 'EN', es: 'ES' };
 // ---------------------------------------------------------------- state
 let ws = null;
 let state = 'idle'; // idle | listening | paused | stopping (mirrors the server)
+let sttReady = false; // the play button stays disabled until the STT model is loaded
 let capture = null; // { stream, ctx, node }
 const rows = new Map(); // segment id -> { src: <li>, dst: <li> }
+let partialRow = null; // { id, src: <li>, dst: <li> } the line being spoken
 
 // ---------------------------------------------------------------- socket
 function connect() {
@@ -56,28 +58,46 @@ function onServer(msg) {
       setState(msg.state);
       if (msg.state === 'idle') teardownCapture();
       break;
+    case 'partial':
+      updatePartial(msg);
+      break;
     case 'segment':
       addSegment(msg);
       break;
     case 'translation_delta':
-      appendTranslation(msg.id, msg.delta);
+      appendTranslation(msg);
       break;
     case 'translation':
-      setTranslation(msg.id, msg.text, msg.skipped);
+      setTranslation(msg);
       break;
     case 'error':
-      if (msg.scope === 'translate' && msg.id != null) markTranslationError(msg.id, msg.message);
+      if (msg.scope === 'translate' && (msg.ids || msg.id != null)) markTranslationError(msg);
       else say(`Error: ${msg.message}`);
+      if (msg.scope === 'stt' && msg.code) {
+        // The server refused to start: keep the button disabled and keep polling.
+        sttReady = false;
+        updateTransport();
+        setTimeout(refreshStatus, 1000);
+      }
       break;
   }
 }
 
 function applyEngines(status) {
+  const wasReady = sttReady;
+  sttReady = status.stt.status === 'ready';
   setChip(ui.chipStt, status.stt.status, status.stt.name);
   setChip(ui.chipTr, status.translator.status, status.translator.name);
+  ui.play.classList.toggle('loading', !sttReady);
+  updateTransport();
   if (status.stt.status === 'loading') {
     // The local model may still be downloading; poll until it is ready.
-    setTimeout(refreshStatus, 2000);
+    if (state === 'idle') say('Cargando modelo de transcripción…');
+    setTimeout(refreshStatus, 1000);
+  } else if (status.stt.status === 'error') {
+    say('El modelo de transcripción no está disponible.');
+  } else if (!wasReady && state === 'idle') {
+    say('Listo.');
   }
 }
 
@@ -148,6 +168,11 @@ async function doPlay() {
     return;
   }
   if (state !== 'idle') return;
+  if (!sttReady) {
+    say('Cargando modelo de transcripción…');
+    refreshStatus();
+    return;
+  }
   try {
     say('Pidiendo acceso al audio…');
     await startCapture();
@@ -176,41 +201,90 @@ function doStop() {
 function setState(next) {
   state = next;
   ui.live.dataset.state = next;
-  const idle = next === 'idle';
-  const listening = next === 'listening';
-  const paused = next === 'paused';
-  ui.play.disabled = listening || next === 'stopping';
-  ui.play.querySelector('.label').textContent = paused ? 'Continuar' : 'Escuchar';
-  ui.pause.disabled = !listening;
-  ui.stop.disabled = idle || next === 'stopping';
-  ui.miniStop.disabled = ui.stop.disabled;
-  ui.miniToggle.textContent = listening ? '❚❚' : '▶';
-  ui.miniToggle.disabled = next === 'stopping';
-  for (const el of document.querySelectorAll('input[name="source"]')) el.disabled = !idle;
+  if (next !== 'listening') clearPartial();
+  updateTransport();
   say({
-    idle: 'Listo.',
+    idle: sttReady ? 'Listo.' : 'Cargando modelo de transcripción…',
     listening: 'Escuchando…',
     paused: 'En pausa. Lo que suene ahora no se transcribe.',
     stopping: 'Terminando lo pendiente…',
   }[next] ?? next);
 }
 
+// One place decides what the transport allows: ▶ needs a ready STT model and
+// stays disabled while listening, so audio is never queued behind the model.
+function updateTransport() {
+  const busy = state === 'listening' || state === 'stopping';
+  ui.play.disabled = busy || !sttReady;
+  ui.play.querySelector('.label').textContent = state === 'paused' ? 'Continuar' : 'Escuchar';
+  ui.play.title = sttReady ? '' : 'Cargando el modelo de transcripción…';
+  ui.pause.disabled = state !== 'listening';
+  ui.stop.disabled = state === 'idle' || state === 'stopping';
+  ui.miniStop.disabled = ui.stop.disabled;
+  ui.miniToggle.textContent = state === 'listening' ? '❚❚' : '▶';
+  ui.miniToggle.disabled = state === 'stopping' || (!sttReady && state !== 'listening');
+  for (const el of document.querySelectorAll('input[name="source"]')) el.disabled = state !== 'idle';
+}
+
 function say(text) { ui.status.textContent = text; }
 
 // ---------------------------------------------------------------- captions
+// A line lives in the DOM while it is being spoken ("partial": the stable
+// prefix in normal type plus the volatile tail dimmed) and turns into a
+// committed "segment" row when the server closes it at punctuation or a pause.
+function langLabel(lang) {
+  return LANG_LABEL[lang] ?? (lang && lang !== 'auto' ? lang : '·');
+}
+
+function updatePartial({ id, text, stable, lang }) {
+  if (!partialRow || partialRow.id !== id) {
+    clearPartial();
+    ui.empty.hidden = true;
+    const src = document.createElement('li');
+    src.className = 'partial';
+    src.dataset.id = id;
+    src.innerHTML = '<span class="lang"></span><span class="text"></span>';
+    const dst = document.createElement('li');
+    dst.className = 'partial';
+    dst.dataset.id = id;
+    dst.innerHTML = '<span class="lang"></span><span class="text"></span>';
+    dst.querySelector('.lang').textContent = langLabel(ui.targetLang.value);
+    ui.linesSrc.append(src);
+    ui.linesDst.append(dst);
+    partialRow = { id, src, dst };
+  }
+  partialRow.src.querySelector('.lang').textContent = langLabel(lang);
+  const body = partialRow.src.querySelector('.text');
+  body.replaceChildren();
+  if (stable) body.append(document.createTextNode(text ? `${stable} ` : stable));
+  const tail = document.createElement('span');
+  tail.className = 'tail';
+  tail.textContent = text || '';
+  body.append(tail);
+  follow();
+}
+
+function clearPartial() {
+  if (!partialRow) return;
+  partialRow.src.remove();
+  partialRow.dst.remove();
+  partialRow = null;
+}
+
 function addSegment({ id, text, lang }) {
   ui.empty.hidden = true;
+  if (partialRow && partialRow.id === id) clearPartial();
   const src = document.createElement('li');
   src.dataset.id = id;
   src.innerHTML = '<span class="lang"></span><span class="text"></span>';
-  src.querySelector('.lang').textContent = LANG_LABEL[lang] ?? (lang || '?');
+  src.querySelector('.lang').textContent = langLabel(lang);
   src.querySelector('.text').textContent = text;
 
   const dst = document.createElement('li');
   dst.dataset.id = id;
   dst.className = 'pending';
   dst.innerHTML = '<span class="lang"></span><span class="text"></span>';
-  dst.querySelector('.lang').textContent = LANG_LABEL[ui.targetLang.value];
+  dst.querySelector('.lang').textContent = langLabel(ui.targetLang.value);
 
   rows.set(id, { src, dst });
   ui.linesSrc.append(src);
@@ -218,26 +292,46 @@ function addSegment({ id, text, lang }) {
   follow();
 }
 
-function appendTranslation(id, delta) {
-  const row = rows.get(id);
+// Translations arrive keyed by the line ids they cover: one id normally, or
+// several when bursty speech made the server coalesce waiting lines into a
+// single request. Only the last id carries the text; the others are marked as
+// folded into it so the columns stay aligned.
+function groupIds(msg) {
+  return Array.isArray(msg.ids) && msg.ids.length ? msg.ids : [msg.id];
+}
+
+function appendTranslation(msg) {
+  const ids = groupIds(msg);
+  const row = rows.get(ids[ids.length - 1]);
   if (!row) return;
-  row.dst.querySelector('.text').textContent += delta;
+  row.dst.querySelector('.text').textContent += msg.delta;
   follow();
 }
 
-function setTranslation(id, text, skipped) {
-  const row = rows.get(id);
+function setTranslation(msg) {
+  const ids = groupIds(msg);
+  const last = ids[ids.length - 1];
+  for (const id of ids.slice(0, -1)) {
+    const merged = rows.get(id);
+    if (!merged) continue;
+    merged.dst.className = 'merged';
+    merged.dst.title = 'Traducida junto con la línea siguiente';
+    merged.dst.querySelector('.text').textContent = '⋯';
+  }
+  const row = rows.get(last);
   if (!row) return;
-  row.dst.className = skipped ? 'same' : '';
-  row.dst.querySelector('.text').textContent = text;
+  row.dst.className = msg.skipped ? 'same' : '';
+  row.dst.querySelector('.text').textContent = msg.text;
   follow();
 }
 
-function markTranslationError(id, message) {
-  const row = rows.get(id);
-  if (!row) return;
-  row.dst.className = 'failed';
-  row.dst.querySelector('.text').textContent = `(sin traducción: ${message})`;
+function markTranslationError(msg) {
+  for (const id of groupIds(msg)) {
+    const row = rows.get(id);
+    if (!row) continue;
+    row.dst.className = 'failed';
+    row.dst.querySelector('.text').textContent = `(sin traducción: ${msg.message})`;
+  }
 }
 
 // Keep the newest line visible unless the reader scrolled up to re-read.
@@ -253,9 +347,14 @@ for (const list of [ui.linesSrc, ui.linesDst]) {
 }
 
 function transcriptText() {
-  return [...rows.values()]
-    .map(({ src, dst }) => `${src.querySelector('.text').textContent}\n→ ${dst.querySelector('.text').textContent}`)
-    .join('\n\n');
+  const lines = [...rows.values()].map(
+    ({ src, dst }) => `${src.querySelector('.text').textContent}\n→ ${dst.querySelector('.text').textContent}`,
+  );
+  if (partialRow) {
+    const spoken = partialRow.src.querySelector('.text').textContent;
+    if (spoken.trim()) lines.push(`${spoken}\n→ …`);
+  }
+  return lines.join('\n\n');
 }
 
 // ---------------------------------------------------------------- picture-in-picture
@@ -296,6 +395,7 @@ ui.copy.addEventListener('click', async () => {
 });
 ui.clear.addEventListener('click', () => {
   rows.clear();
+  partialRow = null;
   ui.linesSrc.replaceChildren();
   ui.linesDst.replaceChildren();
   ui.empty.hidden = false;
@@ -324,4 +424,5 @@ document.addEventListener('keydown', (e) => {
 });
 
 setState('idle');
+updateTransport();
 connect();

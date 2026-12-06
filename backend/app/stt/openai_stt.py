@@ -1,4 +1,9 @@
-"""Transcription through the OpenAI audio API (needs OPENAI_API_KEY)."""
+"""Transcription through the OpenAI audio API (needs OPENAI_API_KEY).
+
+The API has no word timings, so streaming falls back to ``synth_words``: the
+partial text still streams, but the window can only be trimmed approximately.
+For real-time use prefer the local model.
+"""
 
 from __future__ import annotations
 
@@ -39,7 +44,7 @@ class OpenAISpeechToText:
     def load(self) -> None:
         return None
 
-    def transcribe(self, audio: np.ndarray, language: str | None) -> Transcript:
+    def transcribe(self, audio: np.ndarray, language: str | None = None) -> Transcript:
         # whisper-1 reports the detected language only in verbose_json; the
         # gpt-4o-transcribe family only supports json.
         response_format = "verbose_json" if self._model == "whisper-1" else "json"
@@ -57,3 +62,13 @@ class OpenAISpeechToText:
         if detected:
             detected = _LANG_NAMES.get(detected.lower(), detected.lower()[:2])
         return Transcript(text=(body.get("text") or "").strip(), language=language or detected)
+
+    def transcribe_words(
+        self,
+        audio: np.ndarray,
+        *,
+        language: str | None = None,
+        initial_prompt: str | None = None,
+    ) -> Transcript:
+        # No word timings and no prompt support: plain text, the session estimates.
+        return self.transcribe(audio, language)

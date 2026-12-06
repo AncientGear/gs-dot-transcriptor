@@ -1,0 +1,9 @@
+# CUDA runtime for faster-whisper / CTranslate2 on an NVIDIA GPU (host install).
+#
+#   .venv/bin/pip install -r backend/requirements.txt -r backend/requirements-gpu.txt
+#
+# Install on top of requirements.txt; the CPU-only Docker image does not need it.
+# You do NOT have to export LD_LIBRARY_PATH: app/stt/cuda_libs.py preloads these
+# libraries with ctypes(RTLD_GLOBAL) before CTranslate2 loads.
+nvidia-cublas-cu12
+nvidia-cudnn-cu12==9.*
