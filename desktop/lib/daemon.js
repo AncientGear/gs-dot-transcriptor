@@ -15,8 +15,6 @@ const net = require('node:net');
 const path = require('node:path');
 const { listenerPid, describe, isRepoDaemon, startingDaemonPids } = require('./listener');
 
-const TRUST_CACHE_MS = 1_000;
-
 const HEALTH_TIMEOUT_MS = 60_000;
 const HEALTH_POLL_MS = 500;
 const PROBE_TIMEOUT_MS = 1_000;
@@ -93,19 +91,17 @@ class Daemon {
   /**
    * Re-check, right now, that the port still belongs to the daemon we verified
    * (it could have exited and been replaced). Used before loading the page and
-   * before every permission grant; cached briefly because /proc scans cost.
+   * before every permission grant. Never cached: a stale "yes" is a window for
+   * another process to inherit the permissions.
    */
   isTrusted() {
-    if (this._trust && Date.now() - this._trust.at < TRUST_CACHE_MS) return this._trust.ok;
-    let ok = false;
+    if (this.mode === null) return false;
     try {
       this._verifyListener(this.mode === 'spawned' ? this.child.pid : null);
-      ok = this.mode !== null;
+      return true;
     } catch {
-      ok = false;
+      return false;
     }
-    this._trust = { at: Date.now(), ok };
-    return ok;
   }
 
   /** Refuse to use the port unless its listener is the expected gs-dot daemon. */
