@@ -16,10 +16,9 @@ cmd="${1:-open}"
 
 need() { command -v "$1" >/dev/null 2>&1 || { echo "gs-dot: falta '$1' ($2)" >&2; exit 1; }; }
 
-setup() {
+# Python side only: enough for the daemon (browser mode, headless servers).
+setup_python() {
 	need python3 "Python 3.11+"
-	need node "Node 22+"
-	need npm "viene con Node"
 	command -v gentle-shell >/dev/null 2>&1 || echo "gs-dot: aviso: no encuentro gentle-shell en PATH; la traducción no va a andar" >&2
 
 	if [ ! -x "$VENV/bin/python" ]; then
@@ -39,7 +38,12 @@ setup() {
 		for r in "${reqs[@]}"; do "$VENV/bin/pip" install -q -r "$r"; done
 		echo "$want" >"$stamp"
 	fi
+}
 
+# Electron shell, only needed to open the desktop app.
+setup_desktop() {
+	need node "Node 22+"
+	need npm "viene con Node"
 	if [ ! -d "$ROOT/desktop/node_modules/electron" ]; then
 		echo "gs-dot: instalando la app de escritorio (Electron)"
 		(cd "$ROOT/desktop" && npm install --no-fund --no-audit)
@@ -47,13 +51,14 @@ setup() {
 }
 
 case "$cmd" in
-	setup) setup ;;
+	setup) setup_python && setup_desktop ;;
 	daemon)
-		setup
+		setup_python
 		cd "$ROOT/backend" && exec "$VENV/bin/python" -m app.main
 		;;
 	open)
-		setup
+		setup_python
+		setup_desktop
 		cd "$ROOT/desktop" && exec npm start
 		;;
 	*)
