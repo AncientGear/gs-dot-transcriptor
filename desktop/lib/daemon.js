@@ -1,13 +1,19 @@
 'use strict';
 
-// Host daemon lifecycle: attach to a daemon that is already answering on the
+// Host daemon lifecycle: attach to a daemon that is already listening on the
 // configured port, or spawn `<repo>/.venv/bin/python -m app.main` ourselves and
 // wait until /health answers. We only ever kill a daemon we spawned.
+//
+// The page served on that port gets microphone/screen permissions, so before
+// using it we verify who owns the listening socket (Linux): our own child, or
+// an already-running gs-dot daemon of this user started from this repo.
 
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const fs = require('node:fs');
+const net = require('node:net');
 const path = require('node:path');
+const { listenerPid, describe } = require('./listener');
 
 const HEALTH_TIMEOUT_MS = 60_000;
 const HEALTH_POLL_MS = 500;
@@ -15,6 +21,17 @@ const PROBE_TIMEOUT_MS = 1_000;
 const STOP_GRACE_MS = 5_000;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** True when something accepts TCP connections on the port (even if /health is not ready yet). */
+function portInUse(port, timeoutMs = PROBE_TIMEOUT_MS) {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host: '127.0.0.1', port });
+    const done = (inUse) => { socket.destroy(); resolve(inUse); };
+    socket.setTimeout(timeoutMs, () => done(true)); // accepted the SYN but silent: still occupied
+    socket.once('connect', () => done(true));
+    socket.once('error', (err) => done(err.code !== 'ECONNREFUSED'));
+  });
+}
 
 /** True when the daemon answers `GET /health` with `{ok: true}`. */
 async function probeHealth(baseUrl, timeoutMs = PROBE_TIMEOUT_MS) {
@@ -55,14 +72,49 @@ class Daemon {
   }
 
   async start() {
-    if (await probeHealth(this.baseUrl)) {
+    if (await portInUse(this.port)) {
+      // Maybe our daemon is still starting: wait for it, never spawn a second one.
+      await this._waitForHealth();
+      this._verifyListener(null);
       this.mode = 'attached';
       return this;
     }
     this._spawn();
+    this.mode = 'spawned'; // before waiting: a startup timeout must still stop the child
     await this._waitForHealth();
-    this.mode = 'spawned';
+    this._verifyListener(this.child.pid);
     return this;
+  }
+
+  /** Refuse to use the port unless its listener is the expected gs-dot daemon. */
+  _verifyListener(expectedPid) {
+    if (process.platform !== 'linux') {
+      if (expectedPid !== null) return; // our own child answered; no /proc to check further
+      throw new Error(
+        `Ya hay algo escuchando en ${this.baseUrl} y en esta plataforma no puedo verificar que sea ` +
+          'el daemon de GS Dot. Ciérralo o usa otro GS_DOT_PORT.',
+      );
+    }
+    const pid = listenerPid(this.port);
+    let ok;
+    if (expectedPid !== null) {
+      ok = pid === expectedPid;
+    } else {
+      const info = pid ? describe(pid) : null;
+      ok = Boolean(
+        info &&
+          info.uid === process.getuid() &&
+          info.cwd === fs.realpathSync(this.backendDir) &&
+          info.argv.includes('app.main'),
+      );
+    }
+    if (!ok) {
+      throw new Error(
+        `El proceso que escucha en ${this.baseUrl} no es el daemon de GS Dot de este repo ` +
+          `(pid ${pid ?? 'desconocido'}). No le doy acceso al micrófono ni a la pantalla.\n` +
+          'Ciérralo (por ejemplo `docker compose down`) o usa otro GS_DOT_PORT.',
+      );
+    }
   }
 
   _spawn() {
@@ -133,9 +185,9 @@ class Daemon {
     const deadline = Date.now() + HEALTH_TIMEOUT_MS;
     while (Date.now() < deadline) {
       if (await probeHealth(this.baseUrl)) return;
-      if (this.child && this.child.exitCode !== null) {
+      if (this.child && this.exit) {
         throw new Error(
-          `El daemon terminó (código ${this.child.exitCode}) antes de responder en ${this.baseUrl}/health.\n` +
+          `El daemon terminó (código ${this.exit.code}, señal ${this.exit.signal}) antes de responder en ${this.baseUrl}/health.\n` +
             `Revisa el log: ${this.logFile}`,
         );
       }

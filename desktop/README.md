@@ -64,13 +64,20 @@ bandeja. El archivo se crea con el valor por defecto la primera vez.
 
 Al arrancar, la app:
 
-1. Prueba `http://127.0.0.1:${GS_DOT_PORT:-4318}/health`. Si responde, **se conecta** a ese daemon y no lo toca.
-2. Si no responde, **arranca** `<repo>/.venv/bin/python -m app.main` con `cwd <repo>/backend`
+1. Mira si algo escucha en `127.0.0.1:${GS_DOT_PORT:-4318}`. Si sí, **espera** a que `/health` responda (puede ser un
+   daemon que todavía está arrancando) y nunca levanta un segundo daemon en ese puerto.
+2. Si el puerto está libre, **arranca** `<repo>/.venv/bin/python -m app.main` con `cwd <repo>/backend`
    (`<repo>` se resuelve subiendo un nivel desde `desktop/`; el intérprete se puede cambiar con `GS_DOT_PYTHON`).
-3. Espera a `/health` hasta **60 s**. Si el proceso muere o no responde, muestra un diálogo con el error y la ruta del
-   log, y sale.
-4. **Sólo mata el daemon que arrancó él**, en `before-quit`: `SIGTERM`, y `SIGKILL` si sigue vivo 5 s después. Un daemon
-   que ya estaba corriendo (por ejemplo `cd backend && ../.venv/bin/python -m app.main`, o el de Docker) sigue vivo.
+3. Espera a `/health` hasta **60 s**. Si el proceso muere (código o señal) o no responde, muestra un diálogo con el
+   error y la ruta del log, y sale.
+4. **Verifica quién escucha en el puerto** antes de cargar la página, porque esa página recibe permiso de micrófono y
+   pantalla. En Linux mira el dueño del socket en `/proc`: tiene que ser el hijo que arrancó la app, o un daemon de **tu
+   usuario** cuyo `cwd` sea `<repo>/backend` y que corra `app.main`. Cualquier otro proceso (otro servicio, otro usuario,
+   o el contenedor de Docker, que escucha vía `docker-proxy` de root) se **rechaza** con un error. En otras plataformas
+   sólo acepta el daemon que arrancó ella.
+5. **Sólo mata el daemon que arrancó él** (también si se cierra mientras arranca), en `before-quit`: `SIGTERM`, y
+   `SIGKILL` si sigue vivo 5 s después. Un daemon que ya estaba corriendo (por ejemplo
+   `cd backend && ../.venv/bin/python -m app.main`) sigue vivo.
 
 La salida del daemon (stdout y stderr, con prefijo `[out]` / `[err]`) se escribe en:
 
