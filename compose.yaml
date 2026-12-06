@@ -1,0 +1,39 @@
+# GS Dot transcriptor.
+#   PI_AUTH_FILE=~/.gentle-shell/agent/auth.json docker compose up -d --build
+#   -> http://localhost:4318
+# Every setting has a default; override any of them in your shell or in a .env
+# file next to this one (see README, "Configuración").
+# The port binds to loopback only: the browser treats localhost as a secure
+# context, which microphone and tab capture require.
+services:
+  gs-dot:
+    build: .
+    restart: unless-stopped
+    environment:
+      TRANSLATOR: ${TRANSLATOR:-pi}
+      TRANSLATOR_CMD: ${TRANSLATOR_CMD:-gentle-shell --}
+      # claude-bridge does not work inside the container: pick an OAuth/API-key provider.
+      TRANSLATOR_MODEL: ${TRANSLATOR_MODEL:-openai-codex/gpt-5.6-luna}
+      TRANSLATOR_TIMEOUT_S: ${TRANSLATOR_TIMEOUT_S:-45}
+      TRANSLATOR_RESET_EVERY: ${TRANSLATOR_RESET_EVERY:-25}
+      STT_PROVIDER: ${STT_PROVIDER:-local}
+      WHISPER_MODEL: ${WHISPER_MODEL:-small}
+      WHISPER_DEVICE: ${WHISPER_DEVICE:-cpu}
+      WHISPER_COMPUTE_TYPE: ${WHISPER_COMPUTE_TYPE:-default}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_STT_MODEL: ${OPENAI_STT_MODEL:-gpt-4o-transcribe}
+      MIN_SILENCE_MS: ${MIN_SILENCE_MS:-600}
+      MAX_SEGMENT_S: ${MAX_SEGMENT_S:-12}
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    volumes:
+      - gs-dot-home:/home/app # engine home + downloaded Whisper models
+      # Your engine sign-ins, read-only; the entrypoint copies them inside.
+      - ${PI_AUTH_FILE:?set PI_AUTH_FILE to your auth.json, e.g. ~/.gentle-shell/agent/auth.json}:/run/secrets/pi-auth.json:ro
+    ports:
+      - "127.0.0.1:${GS_DOT_PUBLISHED_PORT:-4318}:4318"
+
+volumes:
+  gs-dot-home:

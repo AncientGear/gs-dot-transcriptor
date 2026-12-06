@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>GS Dot · Transcriptor</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6' fill='%23f095c8'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot" aria-hidden="true"></span>
+      <h1>GS Dot <small>transcriptor</small></h1>
+    </div>
+    <ul class="engines" aria-label="Estado de los motores">
+      <li><span class="chip" id="chip-ws" data-status="starting">conexión</span></li>
+      <li><span class="chip" id="chip-stt" data-status="starting">transcripción</span></li>
+      <li><span class="chip" id="chip-tr" data-status="starting">traducción</span></li>
+    </ul>
+  </header>
+
+  <main class="layout">
+    <section class="card" aria-labelledby="setup-title">
+      <h2 id="setup-title">Qué escuchar</h2>
+
+      <fieldset class="sources">
+        <legend>Fuente de audio</legend>
+        <label class="option">
+          <input type="radio" name="source" value="display" checked>
+          <span><strong>Pestaña o sistema</strong><small>Reuniones, videos, cursos. Marca «Compartir audio».</small></span>
+        </label>
+        <label class="option">
+          <input type="radio" name="source" value="mic">
+          <span><strong>Micrófono</strong><small>Tu voz o lo que capte el micro.</small></span>
+        </label>
+      </fieldset>
+
+      <div class="langs">
+        <label>Idioma que se habla
+          <select id="source-lang">
+            <option value="auto" selected>Detectar</option>
+            <option value="en">Inglés</option>
+            <option value="es">Español</option>
+          </select>
+        </label>
+        <button type="button" class="swap" id="swap" aria-label="Intercambiar idiomas" title="Intercambiar">⇄</button>
+        <label>Traducir a
+          <select id="target-lang">
+            <option value="es" selected>Español</option>
+            <option value="en">Inglés</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="transport" role="group" aria-label="Controles">
+        <button type="button" class="btn play" id="btn-play"><span aria-hidden="true">▶</span> <span class="label">Escuchar</span></button>
+        <button type="button" class="btn" id="btn-pause" disabled><span aria-hidden="true">❚❚</span> Pausa</button>
+        <button type="button" class="btn stop" id="btn-stop" disabled><span aria-hidden="true">■</span> Detener</button>
+      </div>
+
+      <div class="meter" aria-hidden="true"><div class="meter-fill" id="meter"></div></div>
+      <p class="status" id="status" role="status">Listo.</p>
+
+      <button type="button" class="btn ghost" popovertarget="captions">Abrir subtítulos</button>
+    </section>
+  </main>
+
+  <dialog id="captions" popover="manual" aria-labelledby="captions-title">
+    <div class="panel" id="panel">
+      <header class="panel-head">
+        <h2 id="captions-title"><span class="live" id="live" data-state="idle"></span> Subtítulos</h2>
+        <div class="panel-actions">
+          <button type="button" class="icon" id="mini-toggle" aria-label="Escuchar / pausar" title="Escuchar / pausar">▶</button>
+          <button type="button" class="icon" id="mini-stop" aria-label="Detener" title="Detener" disabled>■</button>
+          <button type="button" class="icon" id="btn-pip" aria-label="Flotar sobre otras ventanas" title="Flotar sobre otras ventanas" hidden>⧉</button>
+          <button type="button" class="icon" id="btn-copy" aria-label="Copiar todo" title="Copiar todo">⎘</button>
+          <button type="button" class="icon" id="btn-clear" aria-label="Limpiar" title="Limpiar">⌫</button>
+          <button type="button" class="icon" id="btn-close" popovertarget="captions" popovertargetaction="hide" aria-label="Cerrar">✕</button>
+        </div>
+      </header>
+      <div class="columns">
+        <section aria-labelledby="col-src">
+          <h3 id="col-src">Transcripción <span class="tag" id="src-tag">auto</span></h3>
+          <ol class="lines" id="lines-src" aria-live="polite"></ol>
+        </section>
+        <section aria-labelledby="col-dst">
+          <h3 id="col-dst">Traducción <span class="tag" id="dst-tag">es</span></h3>
+          <ol class="lines" id="lines-dst" aria-live="polite"></ol>
+        </section>
+      </div>
+      <p class="empty" id="empty">Dale a ▶ y lo que escuches aparecerá aquí.</p>
+    </div>
+  </dialog>
+</body>
+</html>

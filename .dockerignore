@@ -1,0 +1,8 @@
+.venv
+.env
+.git
+.atl
+**/__pycache__
+**/.pytest_cache
+backend/tests
+scripts
