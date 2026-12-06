@@ -6,12 +6,20 @@ engine runs with no tools, no skills, and no context files, so it behaves as a
 plain model call that reuses whatever accounts/models Gentle Shell is already
 signed in to.
 
-Protocol notes (Pi docs/rpc.md):
+Protocol notes (Pi docs/rpc-commands.md):
 * commands go to stdin, one JSON object per LF-terminated line;
 * ``{"type":"prompt"}`` answers with a ``response`` whose
   ``data.disposition`` is ``started`` (a run follows) or ``handled``;
 * text arrives as ``message_update`` / ``assistantMessageEvent.text_delta``;
-* ``agent_settled`` means Pi will not continue on its own.
+* ``agent_settled`` means Pi will not continue on its own;
+* ``get_available_models`` returns ``data.models``, ``set_model`` takes
+  ``provider`` + ``modelId`` and returns the chosen model, and ``get_state``
+  carries the current ``model``.
+
+The selected model is stored by the daemon and applied through ``set_model``
+right after the engine starts, so a restart (or a crash) keeps the choice, and a
+model that is no longer available leaves the engine default in place with the
+reason in ``model_error``.
 """
 
 from __future__ import annotations
@@ -38,6 +46,23 @@ SYSTEM_PROMPT = (
 )
 
 _STREAM_LIMIT = 16 * 1024 * 1024  # protocol records may be large (model metadata, messages)
+_MODEL_FIELDS = ("provider", "id", "name", "contextWindow", "reasoning")
+
+
+def _slim_model(model: object) -> dict | None:
+    """Keep the fields the UI needs from Pi's full Model object."""
+    if not isinstance(model, dict):
+        return None
+    slim = {key: model[key] for key in _MODEL_FIELDS if model.get(key) is not None}
+    if not slim.get("provider") or not slim.get("id"):
+        return None
+    return slim
+
+
+def split_model(value: str) -> tuple[str, str]:
+    """``"provider/id"`` -> (provider, id); an id may contain slashes."""
+    provider, _, model_id = value.partition("/")
+    return provider, model_id
 
 
 def build_prompt(text: str, *, target_lang: str, source_lang: str | None, context: Sequence[str]) -> str:
@@ -62,9 +87,12 @@ class PiRpcTranslator:
         reset_every: int = 25,
         startup_timeout_s: float = 60.0,
     ) -> None:
-        self.name = "pi-rpc" + (f":{model}" if model else "")
+        self.name = "pi-rpc"
         self._command = list(command)
-        self._model = model
+        self._desired = model  # "provider/id" from the settings store or TRANSLATOR_MODEL
+        self.current: dict | None = None  # last model the engine reported
+        self.model_error: str | None = None  # why the saved model could not be applied
+        self._engine_default: dict | None = None  # what the engine picks on its own
         self._timeout_s = timeout_s
         self._startup_timeout_s = startup_timeout_s
         self._reset_every = max(1, reset_every)
@@ -93,8 +121,6 @@ class PiRpcTranslator:
             "--system-prompt",
             SYSTEM_PROMPT,
         ]
-        if self._model:
-            argv += ["--model", self._model]
         return argv
 
     async def start(self) -> None:
@@ -118,12 +144,24 @@ class PiRpcTranslator:
         self._since_reset = 0
         self._reader = asyncio.create_task(self._read_stdout(self._proc, self._events, self._responses))
         self._stderr_task = asyncio.create_task(self._drain_stderr(self._proc))
-        # get_state proves the engine is up and answering before the first translation.
+        # get_state proves the engine is up and answering before the first translation;
+        # it also tells us the model the engine picks on its own.
         try:
-            await self._command_rpc({"type": "get_state"}, timeout=self._startup_timeout_s)
+            state = await self._command_rpc({"type": "get_state"}, timeout=self._startup_timeout_s)
         except Exception:
             await self.close()
             raise
+        self._engine_default = _slim_model((state.get("data") or {}).get("model"))
+        self.current = self._engine_default
+        self.model_error = None
+        if self._desired:
+            provider, model_id = split_model(self._desired)
+            try:
+                await self._set_model_rpc(provider, model_id)
+            except TranslationError as exc:
+                # Not fatal: keep what the engine picked and say why in /api/status.
+                self.model_error = str(exc)
+                log.warning("saved translator model %s is unavailable: %s", self._desired, exc)
 
     async def close(self) -> None:
         proc, self._proc = self._proc, None
@@ -169,6 +207,54 @@ class PiRpcTranslator:
                 raise TranslationError("translation timed out") from exc
             self._since_reset += 1
             return result.strip()
+
+    # -- models -----------------------------------------------------------
+
+    async def list_models(self) -> list[dict]:
+        """Models the engine offers, including ``claude-bridge/*`` when configured."""
+        async with self._run_lock:
+            await self._ensure_running()
+            return await self._fetch_models()
+
+    async def current_model(self) -> dict | None:
+        """The model the engine is using right now (``get_state``)."""
+        async with self._run_lock:
+            await self._ensure_running()
+            resp = await self._command_rpc({"type": "get_state"})
+            self.current = _slim_model((resp.get("data") or {}).get("model"))
+            return self.current
+
+    async def set_model(self, provider: str, model_id: str) -> dict:
+        """Switch live. Waits for a running translation instead of interleaving."""
+        async with self._run_lock:
+            await self._ensure_running()
+            model = await self._set_model_rpc(provider, model_id)
+            self._desired = f"{provider}/{model_id}"
+            self.model_error = None
+            return model
+
+    async def reset_model(self) -> dict | None:
+        """Go back to the model the engine picks on its own."""
+        async with self._run_lock:
+            await self._ensure_running()
+            self._desired = None
+            self.model_error = None
+            default = self._engine_default
+            if not default or not default.get("provider"):
+                self.current = default
+                return default
+            return await self._set_model_rpc(default["provider"], default["id"])
+
+    async def _fetch_models(self) -> list[dict]:
+        resp = await self._command_rpc({"type": "get_available_models"})
+        raw = (resp.get("data") or {}).get("models") or []
+        return [model for model in (_slim_model(item) for item in raw) if model]
+
+    async def _set_model_rpc(self, provider: str, model_id: str) -> dict:
+        resp = await self._command_rpc({"type": "set_model", "provider": provider, "modelId": model_id})
+        model = _slim_model(resp.get("data")) or {"provider": provider, "id": model_id}
+        self.current = model
+        return model
 
     async def _ensure_running(self) -> None:
         if self._proc is None or self._proc.returncode is not None:

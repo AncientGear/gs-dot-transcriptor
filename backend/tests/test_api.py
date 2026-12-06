@@ -1,0 +1,176 @@
+"""Settings and model API: validation, persistence, and the WS broadcast."""
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import create_app
+from app.store import SettingsStore
+from app.translate.base import TranslationError
+
+MODELS = [
+    {"provider": "fake", "id": "alpha", "name": "Alpha", "contextWindow": 32000},
+    {"provider": "fake", "id": "beta", "name": "Beta", "reasoning": True},
+    {"provider": "claude-bridge", "id": "claude-haiku-5-5", "name": "Claude Haiku 5.5"},
+]
+
+
+class FakeTranslator:
+    name = "fake"
+    model_error = None
+
+    def __init__(self):
+        self.current = MODELS[0]
+        self.set_calls = []
+
+    async def start(self):
+        pass
+
+    async def close(self):
+        pass
+
+    async def list_models(self):
+        return list(MODELS)
+
+    async def current_model(self):
+        return self.current
+
+    async def set_model(self, provider, model_id):
+        for model in MODELS:
+            if model["provider"] == provider and model["id"] == model_id:
+                self.current = model
+                self.set_calls.append(f"{provider}/{model_id}")
+                return model
+        raise TranslationError(f"model not available: {provider}/{model_id}")
+
+    async def reset_model(self):
+        self.set_calls.append("default")
+        self.current = MODELS[0]
+        return self.current
+
+
+class FakeSTT:
+    name = "fake-stt"
+
+
+class FakeEngines:
+    def __init__(self):
+        self.stt = FakeSTT()
+        self.translator = FakeTranslator()
+
+    async def warm_up(self):
+        pass
+
+    def status(self):
+        return {
+            "stt": {"name": self.stt.name, "status": "ready"},
+            "translator": {
+                "name": self.translator.name,
+                "status": "ready",
+                "model": self.translator.current,
+            },
+            "languages": {"en": "English", "es": "Spanish"},
+            "errors": {},
+        }
+
+
+@pytest.fixture
+def engines():
+    return FakeEngines()
+
+
+@pytest.fixture
+def store_path(tmp_path):
+    return tmp_path / "settings.json"
+
+
+@pytest.fixture
+def client(engines, store_path):
+    app = create_app(engines_factory=lambda store: engines, store=SettingsStore(store_path))
+    with TestClient(app) as client:
+        yield client
+
+
+def test_engines_get_the_saved_store_before_they_start(tmp_path):
+    seen = []
+
+    def factory(store):
+        seen.append(store)
+        return FakeEngines()
+
+    store = SettingsStore(tmp_path / "settings.json")
+    store.update({"translatorModel": "fake/beta"})
+    with TestClient(create_app(engines_factory=factory, store=store)):
+        pass
+    assert seen == [store]
+
+
+def test_engines_use_the_saved_choice(tmp_path):
+    from app.main import Engines
+
+    store = SettingsStore(tmp_path / "settings.json")
+    store.update({"translatorModel": "opencode-go/claude-haiku-5-5"})
+
+    engines = Engines(store)
+
+    assert engines.translator._desired == "opencode-go/claude-haiku-5-5"
+
+
+def test_models_lists_every_engine_model(client):
+    data = client.get("/api/models").json()
+    assert [f"{m['provider']}/{m['id']}" for m in data["models"]] == [
+        "fake/alpha",
+        "fake/beta",
+        "claude-bridge/claude-haiku-5-5",
+    ]
+    assert data["current"]["id"] == "alpha"
+
+
+def test_settings_start_empty(client, store_path):
+    assert client.get("/api/settings").json() == {"translatorModel": None}
+    assert not store_path.exists()
+
+
+def test_put_applies_the_model_and_persists_it(client, engines, store_path):
+    resp = client.put("/api/settings", json={"translatorModel": "fake/beta"})
+    assert resp.status_code == 200
+    assert resp.json() == {"translatorModel": "fake/beta"}
+    assert engines.translator.set_calls == ["fake/beta"]
+    assert engines.translator.current["id"] == "beta"
+    assert client.get("/api/settings").json() == {"translatorModel": "fake/beta"}
+    assert store_path.exists()
+    assert client.get("/api/status").json()["translator"]["model"]["id"] == "beta"
+
+
+def test_put_unknown_model_is_rejected_and_nothing_stored(client, engines, store_path):
+    resp = client.put("/api/settings", json={"translatorModel": "fake/nope"})
+    assert resp.status_code == 400
+    assert "fake/nope" in resp.json()["error"]
+    assert client.get("/api/settings").json() == {"translatorModel": None}
+    assert not store_path.exists()
+    assert engines.translator.set_calls == []
+
+
+def test_put_unknown_key_is_rejected_and_nothing_stored(client, store_path):
+    resp = client.put("/api/settings", json={"translatorModel": "fake/beta", "nope": True})
+    assert resp.status_code == 400
+    assert "nope" in resp.json()["error"]
+    assert client.get("/api/settings").json() == {"translatorModel": None}
+    assert not store_path.exists()
+
+
+def test_put_null_returns_to_the_engine_default(client, engines):
+    client.put("/api/settings", json={"translatorModel": "fake/beta"})
+    resp = client.put("/api/settings", json={"translatorModel": None})
+    assert resp.status_code == 200
+    assert resp.json() == {"translatorModel": None}
+    assert engines.translator.set_calls[-1] == "default"
+
+
+def test_hello_carries_the_current_model_and_settings_changes_are_broadcast(client):
+    with client.websocket_connect("/ws") as ws:
+        hello = ws.receive_json()
+        assert hello["type"] == "hello"
+        assert hello["translator"]["model"]["id"] == "alpha"
+
+        assert client.put("/api/settings", json={"translatorModel": "fake/beta"}).status_code == 200
+        assert ws.receive_json() == {"type": "settings", "translatorModel": "fake/beta"}

@@ -80,6 +80,9 @@ button, select, input { font: inherit; color: inherit; }
 .option span { display: grid; gap: .15rem; }
 .option small { color: var(--muted); }
 
+.field { display: grid; gap: .35rem; color: var(--muted); font-size: .85rem; }
+.hint { margin: 0; color: var(--muted); font-size: .8rem; }
+
 .langs { display: grid; grid-template-columns: 1fr auto 1fr; gap: .75rem; align-items: end; }
 .langs label { display: grid; gap: .35rem; color: var(--muted); font-size: .85rem; }
 select {
@@ -147,6 +150,8 @@ body.pip .panel { block-size: 100dvh; }
 }
 .panel-head h2 { margin: 0; font-size: .95rem; display: flex; align-items: center; gap: .5rem; }
 .panel-actions { display: flex; gap: .25rem; }
+.head-controls { display: none; gap: .3rem; flex-wrap: wrap; align-items: center; }
+.head-controls select { font-size: .75rem; padding: .25rem .35rem; max-inline-size: 9.5rem; }
 .icon {
   inline-size: 2rem; block-size: 2rem;
   background: transparent; border: 0; border-radius: 8px;
@@ -162,7 +167,7 @@ body.pip .panel { block-size: 100dvh; }
 @media (prefers-reduced-motion: reduce) { .live[data-state="listening"] { animation: none; } }
 
 .columns { display: grid; grid-template-columns: 1fr 1fr; min-block-size: 0; }
-.columns section { display: grid; grid-template-rows: auto 1fr; min-block-size: 0; }
+.columns section { display: grid; grid-template-rows: auto 1fr; min-block-size: 0; position: relative; }
 .columns section + section { border-inline-start: 1px solid var(--line); }
 .columns h3 {
   margin: 0; padding: .5rem 1rem;
@@ -206,10 +211,67 @@ body.pip .panel { block-size: 100dvh; }
 }
 
 .empty {
-  position: absolute; inset: 3rem 0 0; margin: 0;
-  display: grid; place-items: center; color: var(--muted); pointer-events: none;
+  position: absolute; inset: 2.4rem 0 auto; margin: 0; padding: 1rem;
+  text-align: center; color: var(--muted); pointer-events: none;
 }
 .empty[hidden] { display: none; }
+
+/* ---------------------------------------------------------------- settings (model picker) */
+/* Lives inside the panel, not in a second popover: in the overlay window there is
+   nowhere else to show it. It covers the captions, scrolls on its own, and stays
+   usable at 520x420. */
+.settings {
+  position: absolute; inset: 0; z-index: 5;
+  display: grid; grid-template-rows: auto auto auto minmax(0, 1fr) auto; gap: .55rem;
+  padding: .6rem .75rem .75rem;
+  background: var(--surface);
+}
+.settings[hidden] { display: none; }
+.settings-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.settings-head h2 { margin: 0; font-size: .95rem; }
+.settings-current { margin: 0; color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; }
+.settings-current strong { color: var(--text); font-weight: 600; }
+.settings input[type="search"] {
+  inline-size: 100%; padding: .4rem .55rem;
+  background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px;
+}
+.model-list { overflow-y: auto; overscroll-behavior: contain; display: grid; gap: .1rem; align-content: start; }
+.model-list.busy { opacity: .6; pointer-events: none; }
+.model-list h3 {
+  position: sticky; top: 0; z-index: 1; margin: .35rem 0 .15rem;
+  padding: .15rem .2rem; background: var(--surface);
+  font-size: .7rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted);
+}
+.model { display: flex; align-items: center; gap: .5rem; padding: .3rem .45rem; border-radius: 8px; cursor: pointer; }
+.model:hover { background: var(--surface-2); }
+.model input { accent-color: var(--accent); }
+.model-name { font-size: .85rem; }
+.model small { margin-inline-start: auto; color: var(--muted); font-size: .7rem; }
+.settings-error { margin: 0; color: var(--bad); font-size: .8rem; }
+.settings-error[hidden] { display: none; }
+
+/* ---------------------------------------------------------------- desktop shell (?shell=desktop) */
+/* The Electron window *is* the panel: no page chrome, no popover, and a header
+   that doubles as the drag handle of the frameless window. */
+body.shell { overflow: hidden; min-block-size: 100dvh; }
+body.shell .topbar,
+body.shell .layout,
+body.shell #captions { display: none; }
+body.shell .panel { block-size: 100dvh; }
+body.shell .panel-head {
+  flex-wrap: wrap; gap: .35rem;
+  padding: .35rem .45rem;
+  -webkit-app-region: drag;
+}
+body.shell .panel-head h2 { font-size: .85rem; }
+body.shell .panel-head button,
+body.shell .panel-head select,
+body.shell .panel-head input { -webkit-app-region: no-drag; }
+body.shell .head-controls { display: flex; order: 3; inline-size: 100%; }
+body.shell .panel-actions .icon { inline-size: 1.75rem; block-size: 1.75rem; }
+body.shell .columns h3 { padding: .35rem .6rem; }
+body.shell .lines { padding: 0 .6rem .6rem; font-size: .95rem; gap: .45rem; }
+body.shell .settings { padding-block-start: .35rem; }
 
 @media (max-width: 640px) {
   .columns { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; }

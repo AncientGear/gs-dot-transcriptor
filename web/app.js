@@ -1,7 +1,11 @@
 // GS Dot transcriptor — browser side.
-// Captures audio (microphone or a shared tab/screen), streams 16 kHz PCM16 to
-// the backend over a WebSocket, and renders transcript + translation side by
-// side in a non-modal captions dialog.
+// Captures audio (a chosen input device, a shared tab/screen, or the desktop
+// shell's system-audio source), streams 16 kHz PCM16 to the backend over a
+// WebSocket, and renders transcript + translation side by side.
+//
+// `?shell=desktop` is the Electron overlay (desktop/README.md): the window is
+// the panel, so the compact layout lives in the caption header and there is no
+// setup card, no "Abrir subtítulos" step and no popover.
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -9,22 +13,47 @@ const ui = {
   play: $('btn-play'), pause: $('btn-pause'), stop: $('btn-stop'),
   miniToggle: $('mini-toggle'), miniStop: $('mini-stop'),
   sourceLang: $('source-lang'), targetLang: $('target-lang'), swap: $('swap'),
+  shellSource: $('shell-source'), shellDevice: $('shell-device'),
+  shellSourceLang: $('shell-source-lang'), shellTargetLang: $('shell-target-lang'),
+  inputDevice: $('input-device'), deviceHint: $('device-hint'),
   meter: $('meter'), status: $('status'), live: $('live'),
   captions: $('captions'), panel: $('panel'),
   linesSrc: $('lines-src'), linesDst: $('lines-dst'), empty: $('empty'),
   srcTag: $('src-tag'), dstTag: $('dst-tag'),
-  pip: $('btn-pip'), copy: $('btn-copy'), clear: $('btn-clear'),
+  pip: $('btn-pip'), copy: $('btn-copy'), clear: $('btn-clear'), close: $('btn-close'),
+  settingsBtn: $('btn-settings'), hide: $('btn-hide'),
+  settings: $('settings'), settingsClose: $('settings-close'),
+  modelCurrent: $('model-current'), modelFilter: $('model-filter'),
+  modelList: $('model-list'), settingsError: $('settings-error'),
 };
 
 const LANG_LABEL = { en: 'EN', es: 'ES' };
+const params = new URLSearchParams(location.search);
+const IS_SHELL = params.get('shell') === 'desktop';
+const PLATFORM = window.gsDot?.platform ?? null;
+const SYSTEM_AUDIO = /gs dot system audio/i;
+const STORAGE = { device: 'gsDot.inputDevice', source: 'gsDot.source' };
 
 // ---------------------------------------------------------------- state
 let ws = null;
 let state = 'idle'; // idle | listening | paused | stopping (mirrors the server)
 let sttReady = false; // the play button stays disabled until the STT model is loaded
 let capture = null; // { stream, ctx, node }
+let sourceKind = recall('source') === 'mic' ? 'mic' : 'display';
+let deviceId = recall('device');
+let devices = []; // audioinput devices, labels filled in once permission is granted
+let translatorModel = null; // saved choice ("provider/id") or null = engine default
+let currentModel = null; // model object the engine reports right now
+let models = null; // last /api/models list
 const rows = new Map(); // segment id -> { src: <li>, dst: <li> }
 let partialRow = null; // { id, src: <li>, dst: <li> } the line being spoken
+
+function recall(key) {
+  try { return localStorage.getItem(STORAGE[key]) ?? ''; } catch { return ''; }
+}
+function remember(key, value) {
+  try { localStorage.setItem(STORAGE[key], value); } catch { /* private mode */ }
+}
 
 // ---------------------------------------------------------------- socket
 function connect() {
@@ -53,6 +82,9 @@ function onServer(msg) {
   switch (msg.type) {
     case 'hello':
       applyEngines(msg);
+      break;
+    case 'settings':
+      setTranslatorModel(msg.translatorModel ?? null);
       break;
     case 'state':
       setState(msg.state);
@@ -88,6 +120,11 @@ function applyEngines(status) {
   sttReady = status.stt.status === 'ready';
   setChip(ui.chipStt, status.stt.status, status.stt.name);
   setChip(ui.chipTr, status.translator.status, status.translator.name);
+  if (status.translator.model) {
+    currentModel = status.translator.model;
+    updateModelLabel();
+    if (!ui.settings.hidden) renderModels();
+  }
   ui.play.classList.toggle('loading', !sttReady);
   updateTransport();
   if (status.stt.status === 'loading') {
@@ -96,6 +133,8 @@ function applyEngines(status) {
     setTimeout(refreshStatus, 1000);
   } else if (status.stt.status === 'error') {
     say('El modelo de transcripción no está disponible.');
+  } else if (status.translator.modelError) {
+    say(`Modelo guardado no disponible: ${status.translator.modelError}`);
   } else if (!wasReady && state === 'idle') {
     say('Listo.');
   }
@@ -114,12 +153,93 @@ function setChip(chip, status, title) {
 }
 
 // ---------------------------------------------------------------- capture
-async function openStream(kind) {
-  if (kind === 'mic') {
-    return navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: false, noiseSuppression: true, autoGainControl: true },
+function useShellSystemAudio() {
+  // Electron on Linux gets no tab audio from getDisplayMedia; the shell
+  // publishes the system output as a regular input device instead (L7).
+  return IS_SHELL && PLATFORM === 'linux';
+}
+
+function deviceLabel(device, index) {
+  if (SYSTEM_AUDIO.test(device.label || '')) return 'GS Dot system audio (salida del sistema)';
+  return (device.label || '').trim() || `Micrófono ${index + 1}`;
+}
+
+function systemDevice() {
+  return devices.find((d) => SYSTEM_AUDIO.test(d.label || '')) ?? null;
+}
+
+function renderDevices() {
+  if (deviceId && !devices.some((d) => d.deviceId === deviceId)) deviceId = '';
+  for (const select of [ui.inputDevice, ui.shellDevice]) {
+    if (!select) continue;
+    select.replaceChildren();
+    const auto = document.createElement('option');
+    auto.value = '';
+    auto.textContent = useShellSystemAudio() && sourceKind === 'display'
+      ? 'GS Dot system audio (automático)'
+      : 'Dispositivo predeterminado';
+    select.append(auto);
+    devices.forEach((device, index) => {
+      const option = document.createElement('option');
+      option.value = device.deviceId;
+      option.textContent = deviceLabel(device, index);
+      select.append(option);
     });
+    select.value = deviceId;
   }
+  const pickerIsRelevant = sourceKind === 'mic' || useShellSystemAudio();
+  ui.deviceHint.hidden = pickerIsRelevant;
+  updateTransport();
+}
+
+// Labels only appear once microphone permission is granted; the desktop shell
+// already grants it, so it can unlock them at load without a prompt.
+async function refreshDevices({ unlock = false } = {}) {
+  const media = navigator.mediaDevices;
+  if (!media?.enumerateDevices) return;
+  const inputs = async () => (await media.enumerateDevices()).filter((d) => d.kind === 'audioinput');
+  let list = await inputs();
+  if (unlock && list.some((d) => !d.label)) {
+    try {
+      const stream = await media.getUserMedia({ audio: true });
+      stream.getTracks().forEach((track) => track.stop());
+    } catch { /* denied: keep the generic labels */ }
+    list = await inputs();
+  }
+  const seen = new Set();
+  devices = list.filter((device) => {
+    if (!device.deviceId || seen.has(device.deviceId)) return false;
+    seen.add(device.deviceId);
+    return true;
+  });
+  renderDevices();
+}
+
+async function openStream(kind) {
+  const audioConstraints = () => {
+    const audio = { channelCount: 1, echoCancellation: false, noiseSuppression: true, autoGainControl: true };
+    if (deviceId) audio.deviceId = { exact: deviceId };
+    return audio;
+  };
+
+  if (kind === 'mic') {
+    return navigator.mediaDevices.getUserMedia({ audio: audioConstraints() });
+  }
+
+  if (useShellSystemAudio()) {
+    // "Pestaña o sistema" inside the desktop shell: capture the shell's
+    // PipeWire virtual source (or the device the user picked) directly.
+    const chosen = deviceId || systemDevice()?.deviceId || '';
+    try {
+      return await navigator.mediaDevices.getUserMedia({
+        audio: chosen ? { ...audioConstraints(), deviceId: { exact: chosen } } : audioConstraints(),
+      });
+    } catch (err) {
+      if (err.name === 'NotAllowedError') throw err;
+      throw new Error('No encuentro «GS Dot system audio». ¿Está el shell abierto y PipeWire activo?');
+    }
+  }
+
   // Tab/screen audio. Chrome needs video in the request; we drop it right away.
   const stream = await navigator.mediaDevices.getDisplayMedia({
     video: true,
@@ -135,8 +255,7 @@ async function openStream(kind) {
 }
 
 async function startCapture() {
-  const kind = document.querySelector('input[name="source"]:checked').value;
-  const stream = await openStream(kind);
+  const stream = await openStream(sourceKind);
   const ctx = new AudioContext();
   await ctx.audioWorklet.addModule('pcm-worklet.js');
   const source = ctx.createMediaStreamSource(stream);
@@ -149,6 +268,7 @@ async function startCapture() {
   // If the user stops sharing from the browser's own bar, stop cleanly.
   stream.getAudioTracks()[0].addEventListener('ended', () => doStop());
   capture = { stream, ctx, node };
+  refreshDevices(); // now the labels are there
 }
 
 function teardownCapture() {
@@ -182,7 +302,7 @@ async function doPlay() {
     return;
   }
   send({ type: 'start', targetLang: ui.targetLang.value, sourceLang: ui.sourceLang.value });
-  if (!ui.captions.matches(':popover-open') && !pipWindow) ui.captions.showPopover();
+  if (!IS_SHELL && !ui.captions.matches(':popover-open') && !pipWindow) ui.captions.showPopover();
 }
 
 async function doPause() {
@@ -215,6 +335,7 @@ function setState(next) {
 // stays disabled while listening, so audio is never queued behind the model.
 function updateTransport() {
   const busy = state === 'listening' || state === 'stopping';
+  const idle = state === 'idle';
   ui.play.disabled = busy || !sttReady;
   ui.play.querySelector('.label').textContent = state === 'paused' ? 'Continuar' : 'Escuchar';
   ui.play.title = sttReady ? '' : 'Cargando el modelo de transcripción…';
@@ -223,10 +344,218 @@ function updateTransport() {
   ui.miniStop.disabled = ui.stop.disabled;
   ui.miniToggle.textContent = state === 'listening' ? '❚❚' : '▶';
   ui.miniToggle.disabled = state === 'stopping' || (!sttReady && state !== 'listening');
-  for (const el of document.querySelectorAll('input[name="source"]')) el.disabled = state !== 'idle';
+  for (const el of document.querySelectorAll('input[name="source"], #shell-source')) el.disabled = !idle;
+  ui.inputDevice.disabled = !idle || (sourceKind === 'display' && !useShellSystemAudio());
+  ui.shellDevice.disabled = !idle;
 }
 
 function say(text) { ui.status.textContent = text; }
+
+// ---------------------------------------------------------------- source and language controls
+function setSource(kind, { persist = true } = {}) {
+  sourceKind = kind === 'mic' ? 'mic' : 'display';
+  if (persist) remember('source', sourceKind);
+  for (const input of document.querySelectorAll('input[name="source"]')) input.checked = input.value === sourceKind;
+  ui.shellSource.value = sourceKind;
+  renderDevices();
+}
+
+function syncLangs() {
+  ui.shellSourceLang.value = ui.sourceLang.value;
+  ui.shellTargetLang.value = ui.targetLang.value;
+  ui.srcTag.textContent = ui.sourceLang.value === 'auto' ? 'auto' : ui.sourceLang.value;
+  ui.dstTag.textContent = ui.targetLang.value;
+  send({ type: 'config', targetLang: ui.targetLang.value, sourceLang: ui.sourceLang.value });
+}
+
+for (const input of document.querySelectorAll('input[name="source"]')) {
+  input.addEventListener('change', () => { if (input.checked) setSource(input.value); });
+}
+ui.shellSource.addEventListener('change', () => setSource(ui.shellSource.value));
+for (const select of [ui.inputDevice, ui.shellDevice]) {
+  select.addEventListener('change', () => {
+    deviceId = select.value;
+    remember('device', deviceId);
+    renderDevices();
+  });
+}
+ui.sourceLang.addEventListener('change', syncLangs);
+ui.targetLang.addEventListener('change', syncLangs);
+ui.shellSourceLang.addEventListener('change', () => {
+  ui.sourceLang.value = ui.shellSourceLang.value;
+  syncLangs();
+});
+ui.shellTargetLang.addEventListener('change', () => {
+  ui.targetLang.value = ui.shellTargetLang.value;
+  syncLangs();
+});
+ui.swap.addEventListener('click', () => {
+  const src = ui.sourceLang.value;
+  const dst = ui.targetLang.value;
+  ui.sourceLang.value = dst;
+  ui.targetLang.value = src === 'auto' ? (dst === 'es' ? 'en' : 'es') : src;
+  syncLangs();
+});
+
+if (navigator.mediaDevices?.addEventListener) {
+  navigator.mediaDevices.addEventListener('devicechange', () => refreshDevices());
+}
+
+// ---------------------------------------------------------------- settings (translation model)
+function modelValue(model) {
+  return `${model.provider}/${model.id}`;
+}
+
+function updateModelLabel() {
+  if (currentModel) {
+    const { provider, id, name } = currentModel;
+    ui.modelCurrent.textContent = name && name !== id ? `${name} (${provider}/${id})` : `${provider}/${id}`;
+  } else {
+    ui.modelCurrent.textContent = translatorModel || 'modelo por defecto del motor';
+  }
+}
+
+function showSettingsError(message) {
+  ui.settingsError.textContent = message;
+  ui.settingsError.hidden = false;
+}
+
+function clearSettingsError() {
+  ui.settingsError.textContent = '';
+  ui.settingsError.hidden = true;
+}
+
+function modelOption(value, label, hint, checked) {
+  const row = document.createElement('label');
+  row.className = 'model';
+  const input = document.createElement('input');
+  input.type = 'radio';
+  input.name = 'translator-model';
+  input.value = value;
+  input.checked = checked;
+  input.addEventListener('change', () => { if (input.checked) applyModel(value || null); });
+  const name = document.createElement('span');
+  name.className = 'model-name';
+  name.textContent = label;
+  row.append(input, name);
+  if (hint) {
+    const small = document.createElement('small');
+    small.textContent = hint;
+    row.append(small);
+  }
+  return row;
+}
+
+function renderModels() {
+  if (!ui.modelList) return;
+  const query = ui.modelFilter.value.trim().toLowerCase();
+  const groups = new Map();
+  for (const model of models ?? []) {
+    const haystack = `${model.provider}/${model.id} ${model.name || ''}`.toLowerCase();
+    if (query && !haystack.includes(query)) continue;
+    if (!groups.has(model.provider)) groups.set(model.provider, []);
+    groups.get(model.provider).push(model);
+  }
+
+  ui.modelList.replaceChildren();
+  if (!query) ui.modelList.append(modelOption('', 'Por defecto del motor', '', !translatorModel));
+  for (const provider of [...groups.keys()].sort()) {
+    const heading = document.createElement('h3');
+    heading.textContent = provider;
+    ui.modelList.append(heading);
+    for (const model of groups.get(provider)) {
+      const hint = model.contextWindow ? `${Math.round(model.contextWindow / 1000)}k` : '';
+      ui.modelList.append(
+        modelOption(modelValue(model), model.name || model.id, hint, translatorModel === modelValue(model)),
+      );
+    }
+  }
+  if (!groups.size) {
+    const empty = document.createElement('p');
+    empty.className = 'hint';
+    empty.textContent = models ? 'Ningún modelo coincide con el filtro.' : 'Cargando modelos…';
+    ui.modelList.append(empty);
+  }
+}
+
+async function refreshModels() {
+  try {
+    const res = await fetch('api/models');
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || data.detail || `HTTP ${res.status}`);
+    models = Array.isArray(data.models) ? data.models : [];
+    if (data.current) currentModel = data.current;
+    updateModelLabel();
+    renderModels();
+    if (data.error) showSettingsError(`El motor no responde: ${data.error}`);
+  } catch (err) {
+    models = models ?? [];
+    renderModels();
+    showSettingsError(`No se pudo leer la lista de modelos: ${err.message}`);
+  }
+}
+
+async function refreshSavedSettings() {
+  try {
+    const res = await fetch('api/settings');
+    const data = await res.json();
+    translatorModel = data.translatorModel ?? null;
+    updateModelLabel();
+    renderModels();
+  } catch (err) {
+    showSettingsError(`No se pudo leer la configuración: ${err.message}`);
+  }
+}
+
+function setTranslatorModel(value) {
+  translatorModel = value || null;
+  updateModelLabel();
+  if (!ui.settings.hidden) {
+    renderModels();
+    refreshModels(); // the engine reports its new current model
+  }
+}
+
+async function openSettings() {
+  ui.settings.hidden = false;
+  ui.settingsBtn.setAttribute('aria-expanded', 'true');
+  ui.modelFilter.value = '';
+  clearSettingsError();
+  renderModels();
+  await Promise.all([refreshModels(), refreshSavedSettings()]);
+}
+
+function closeSettings() {
+  ui.settings.hidden = true;
+  ui.settingsBtn.setAttribute('aria-expanded', 'false');
+}
+
+async function applyModel(value) {
+  clearSettingsError();
+  ui.modelList.classList.add('busy');
+  try {
+    const res = await fetch('api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ translatorModel: value }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || body.detail || `HTTP ${res.status}`);
+    translatorModel = body.translatorModel ?? null;
+    updateModelLabel();
+    say(value ? 'Modelo de traducción actualizado.' : 'Usando el modelo por defecto del motor.');
+    await refreshModels();
+  } catch (err) {
+    showSettingsError(err.message);
+    renderModels(); // put the selection back on what is actually saved
+  } finally {
+    ui.modelList.classList.remove('busy');
+  }
+}
+
+ui.settingsBtn.addEventListener('click', () => (ui.settings.hidden ? openSettings() : closeSettings()));
+ui.settingsClose.addEventListener('click', closeSettings);
+ui.modelFilter.addEventListener('input', renderModels);
 
 // ---------------------------------------------------------------- captions
 // A line lives in the DOM while it is being spoken ("partial": the stable
@@ -359,11 +688,12 @@ function transcriptText() {
 
 // ---------------------------------------------------------------- picture-in-picture
 // Document PiP (Chromium) floats the captions above every window, so you can
-// read them on top of the meeting or video you are listening to.
+// read them on top of the meeting or video you are listening to. The desktop
+// shell already is a floating window, so it does not need this.
 let pipWindow = null;
-if ('documentPictureInPicture' in window) ui.pip.hidden = false;
 
 async function togglePip() {
+  if (IS_SHELL) return;
   if (pipWindow) { pipWindow.close(); return; }
   pipWindow = await documentPictureInPicture.requestWindow({ width: 720, height: 300 });
   for (const sheet of document.styleSheets) {
@@ -382,6 +712,23 @@ async function togglePip() {
   });
 }
 
+// ---------------------------------------------------------------- desktop shell
+// `?shell=desktop`: the window itself is the panel. Move the panel out of the
+// popover, hide everything that belongs to the browser page, and offer the
+// shell's own affordances (hide panel, draggable header).
+function setupShell() {
+  if (IS_SHELL) {
+    document.body.classList.add('shell');
+    document.body.append(ui.panel);
+    ui.captions.hidden = true;
+    ui.close.hidden = true;
+    ui.pip.hidden = true;
+    ui.hide.hidden = !window.gsDot?.hide;
+  } else if ('documentPictureInPicture' in window) {
+    ui.pip.hidden = false;
+  }
+}
+
 // ---------------------------------------------------------------- wiring
 ui.play.addEventListener('click', doPlay);
 ui.pause.addEventListener('click', doPause);
@@ -389,6 +736,7 @@ ui.stop.addEventListener('click', doStop);
 ui.miniToggle.addEventListener('click', () => (state === 'listening' ? doPause() : doPlay()));
 ui.miniStop.addEventListener('click', doStop);
 ui.pip.addEventListener('click', togglePip);
+ui.hide.addEventListener('click', () => window.gsDot?.hide());
 ui.copy.addEventListener('click', async () => {
   await navigator.clipboard.writeText(transcriptText());
   say('Copiado al portapapeles.');
@@ -401,28 +749,20 @@ ui.clear.addEventListener('click', () => {
   ui.empty.hidden = false;
 });
 
-function syncLangs() {
-  ui.srcTag.textContent = ui.sourceLang.value === 'auto' ? 'auto' : ui.sourceLang.value;
-  ui.dstTag.textContent = ui.targetLang.value;
-  send({ type: 'config', targetLang: ui.targetLang.value, sourceLang: ui.sourceLang.value });
-}
-ui.sourceLang.addEventListener('change', syncLangs);
-ui.targetLang.addEventListener('change', syncLangs);
-ui.swap.addEventListener('click', () => {
-  const src = ui.sourceLang.value;
-  const dst = ui.targetLang.value;
-  ui.sourceLang.value = dst;
-  ui.targetLang.value = src === 'auto' ? (dst === 'es' ? 'en' : 'es') : src;
-  syncLangs();
-});
-
-// Keyboard (outside form controls): Space = play/pause, S = stop.
+// Keyboard (outside form controls): Space = play/pause, S = stop, Esc = close settings.
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !ui.settings.hidden) { closeSettings(); return; }
   if (e.target.closest('input, select, textarea, button')) return;
   if (e.code === 'Space') { e.preventDefault(); state === 'listening' ? doPause() : doPlay(); }
   if (e.key === 's') doStop();
 });
 
+setupShell();
+setSource(sourceKind, { persist: false });
+syncLangs();
+updateModelLabel();
 setState('idle');
 updateTransport();
 connect();
+refreshDevices({ unlock: IS_SHELL });
+refreshStatus();

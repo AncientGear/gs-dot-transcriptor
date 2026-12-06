@@ -12,6 +12,8 @@ class TranslationError(RuntimeError):
 
 class Translator(Protocol):
     name: str
+    current: dict | None
+    model_error: str | None
 
     async def start(self) -> None: ...
 
@@ -27,9 +29,19 @@ class Translator(Protocol):
         on_delta: OnDelta | None = None,
     ) -> str: ...
 
+    async def list_models(self) -> list[dict]: ...
+
+    async def current_model(self) -> dict | None: ...
+
+    async def set_model(self, provider: str, model_id: str) -> dict: ...
+
+    async def reset_model(self) -> dict | None: ...
+
 
 class NoopTranslator:
     name = "none"
+    current: dict | None = None
+    model_error: str | None = None
 
     async def start(self) -> None:
         return None
@@ -39,3 +51,15 @@ class NoopTranslator:
 
     async def translate(self, text, *, target_lang, source_lang, context, on_delta=None) -> str:
         return ""
+
+    async def list_models(self) -> list[dict]:
+        return []
+
+    async def current_model(self) -> dict | None:
+        return None
+
+    async def set_model(self, provider: str, model_id: str) -> dict:
+        raise TranslationError("translation is disabled (TRANSLATOR=none)")
+
+    async def reset_model(self) -> dict | None:
+        return None

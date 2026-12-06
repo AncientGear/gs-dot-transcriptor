@@ -62,7 +62,12 @@ async def main() -> None:
     async with websockets.connect(args.url, max_size=None) as ws:
         hello = json.loads(await ws.recv())
         stt = hello.get("stt", {})
-        print(f"hello: stt={stt.get('name')} ({stt.get('status')}) translator={hello.get('translator', {}).get('status')}")
+        model = (hello.get("translator") or {}).get("model") or {}
+        print(
+            f"hello: stt={stt.get('name')} ({stt.get('status')}) "
+            f"translator={hello.get('translator', {}).get('status')} "
+            f"model={model.get('provider')}/{model.get('id')}"
+        )
         if stt.get("status") != "ready":
             print(f"! transcription is '{stt.get('status')}': the server will refuse to start")
         await ws.send(json.dumps({"type": "start", "targetLang": args.target, "sourceLang": args.source}))

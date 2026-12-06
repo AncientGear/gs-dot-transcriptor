@@ -38,6 +38,13 @@
         </label>
       </fieldset>
 
+      <label class="field">Dispositivo de entrada
+        <select id="input-device">
+          <option value="">Dispositivo predeterminado</option>
+        </select>
+      </label>
+      <p class="hint" id="device-hint" hidden>En el navegador el audio de la pestaña lo eliges en el selector al compartir.</p>
+
       <div class="langs">
         <label>Idioma que se habla
           <select id="source-lang">
@@ -70,11 +77,31 @@
 
   <dialog id="captions" popover="manual" aria-labelledby="captions-title">
     <div class="panel" id="panel">
-      <header class="panel-head">
+      <header class="panel-head" id="panel-head">
         <h2 id="captions-title"><span class="live" id="live" data-state="idle"></span> Subtítulos</h2>
+        <div class="head-controls" aria-label="Controles rápidos">
+          <select id="shell-source" aria-label="Fuente de audio">
+            <option value="display">Pestaña o sistema</option>
+            <option value="mic">Micrófono</option>
+          </select>
+          <select id="shell-device" aria-label="Dispositivo de entrada">
+            <option value="">Dispositivo predeterminado</option>
+          </select>
+          <select id="shell-source-lang" aria-label="Idioma que se habla">
+            <option value="auto">Detectar</option>
+            <option value="en">Inglés</option>
+            <option value="es">Español</option>
+          </select>
+          <select id="shell-target-lang" aria-label="Traducir a">
+            <option value="es">Español</option>
+            <option value="en">Inglés</option>
+          </select>
+        </div>
         <div class="panel-actions">
           <button type="button" class="icon" id="mini-toggle" aria-label="Escuchar / pausar" title="Escuchar / pausar">▶</button>
           <button type="button" class="icon" id="mini-stop" aria-label="Detener" title="Detener" disabled>■</button>
+          <button type="button" class="icon" id="btn-settings" aria-label="Ajustes de traducción" title="Ajustes de traducción" aria-expanded="false" aria-controls="settings">⚙</button>
+          <button type="button" class="icon" id="btn-hide" aria-label="Ocultar panel" title="Ocultar panel" hidden>⌄</button>
           <button type="button" class="icon" id="btn-pip" aria-label="Flotar sobre otras ventanas" title="Flotar sobre otras ventanas" hidden>⧉</button>
           <button type="button" class="icon" id="btn-copy" aria-label="Copiar todo" title="Copiar todo">⎘</button>
           <button type="button" class="icon" id="btn-clear" aria-label="Limpiar" title="Limpiar">⌫</button>
@@ -85,13 +112,24 @@
         <section aria-labelledby="col-src">
           <h3 id="col-src">Transcripción <span class="tag" id="src-tag">auto</span></h3>
           <ol class="lines" id="lines-src" aria-live="polite"></ol>
+          <p class="empty" id="empty">Dale a ▶ y lo que escuches aparecerá aquí.</p>
         </section>
         <section aria-labelledby="col-dst">
           <h3 id="col-dst">Traducción <span class="tag" id="dst-tag">es</span></h3>
           <ol class="lines" id="lines-dst" aria-live="polite"></ol>
         </section>
       </div>
-      <p class="empty" id="empty">Dale a ▶ y lo que escuches aparecerá aquí.</p>
+
+      <section class="settings" id="settings" hidden aria-labelledby="settings-title">
+        <header class="settings-head">
+          <h2 id="settings-title">Modelo de traducción</h2>
+          <button type="button" class="icon" id="settings-close" aria-label="Cerrar ajustes">✕</button>
+        </header>
+        <p class="settings-current">Ahora: <strong id="model-current">…</strong></p>
+        <input type="search" id="model-filter" placeholder="Filtrar por nombre o proveedor" aria-label="Filtrar modelos" autocomplete="off">
+        <div class="model-list" id="model-list" role="radiogroup" aria-label="Modelos disponibles"></div>
+        <p class="settings-error" id="settings-error" role="alert" hidden></p>
+      </section>
     </div>
   </dialog>
 </body>
