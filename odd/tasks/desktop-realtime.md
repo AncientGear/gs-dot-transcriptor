@@ -31,8 +31,8 @@ translation model is chosen inside the dot. Baseline: commit 2f28b17 (web transc
 | T1 | S2, S5 | inline: prove faster-whisper on CUDA in the venv, pick model + compute type (done, L6) | — |
 | T2 | S2, S6 | writer: streaming STT (partials/finals) on GPU, incremental translation, readiness gate, single model load, bounded backlog, WS protocol + web rendering | ce79a05 (L9) |
 | T3 | S3, S5, S6 | writer (parallel with T2): Electron app in `desktop/`: tray, global shortcut, always-on-top overlay, starts/attaches the host daemon, Linux system-audio capture | e9bdcf7, 1d9e47f, 871eb87, ffffa0e (L7, L8) |
-| T4 | S4, S1, S3 | writer after T2: persisted settings store, engine model list + live switch via RPC, settings view in the dot; desktop integration in web (L7) | — |
-| T5 | S1, S5 | inline: host launcher, Docker as server mode, README/docs | — |
+| T4 | S4, S1, S3 | writer after T2: persisted settings store, engine model list + live switch via RPC, settings view in the dot; desktop integration in web (L7) | 7c603c4 (L10) |
+| T5 | S1, S5 | inline: host launcher, Docker as server mode, README/docs | see L11 |
 
 ## Log
 
@@ -70,4 +70,10 @@ translation model is chosen inside the dot. Baseline: commit 2f28b17 (web transc
 - **L9** (T2 result): streaming LocalAgreement-2 on GPU (small/int8_float16), partial/segment/translation{ids}
   protocol, coalesced translation, readiness gate; 46 tests. Measured on jfk.pcm at 1×: first partial 1.6 s, partials
   ~1.0–1.6 s behind speech, translation ~1.5 s after its line commits, 2.0–3.6 s after the audio. Verified in Chromium.
+- **L10** (T4 result): settings store ~/.config/gs-dot/settings.json (0600, atomic), /api/models, GET|PUT
+  /api/settings, live set_model over RPC, saved model re-applied on engine restart; 263 models listed, 16
+  claude-bridge/*; claude-bridge/claude-haiku-5-5 translates (mean +3.5 s), opencode-go/claude-haiku-5-5 mean +2.1 s.
+  Web: shell compact panel, device picker with "GS Dot system audio", gear settings. 67 tests. Verified in Chromium.
+- **L11** (T5 result): scripts/gs-dot.sh (setup idempotent, GPU reqs when nvidia-smi works, opens Electron; selftest
+  ok through the launcher); compose.yaml documented as optional server mode with streaming env names; README rewritten.
 - **L5** (user decisions): daemon "En el host, Docker opcional (recomendado)"; overlay "Electron"; STT "Whisper local en GPU (recomendado)".

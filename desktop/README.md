@@ -160,26 +160,12 @@ La fuente existe sólo mientras la app está abierta (muere con el proceso `pw-l
 por defecto). Se puede desactivar con `GS_DOT_NO_SYSTEM_AUDIO=1`. Si falta `pw-loopback` o PipeWire no responde, la app
 lo dice por consola y sigue funcionando con micrófono y con el vídeo de `getDisplayMedia`.
 
-### Lo que la UI web tiene que cambiar para usarlo
+### Cómo lo usa la UI web
 
-En `web/app.js` (`openStream`), para la fuente «Pestaña o sistema» dentro del shell de escritorio:
-
-1. Si `window.gsDot?.platform === 'linux'`, **no** pidas audio por `getDisplayMedia` (en Linux no llega nunca). Pide sólo
-   vídeo si lo necesitas, o ni eso.
-2. Enumera dispositivos y busca la fuente del shell:
-   ```js
-   const devices = await navigator.mediaDevices.enumerateDevices();
-   const system = devices.find((d) => d.kind === 'audioinput' && /gs dot system audio/i.test(d.label));
-   const stream = system
-     ? await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: system.deviceId } } })
-     : await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true }); // navegador normal
-   ```
-3. Mejor aún: un desplegable de dispositivos de entrada que incluya esa fuente (y el micrófono), porque así el usuario ve
-   qué está escuchando. Los `label` sólo aparecen con permiso de micrófono concedido, que el shell ya da.
-4. Opcional: un botón «ocultar panel» usando `window.gsDot.hide()`.
-
-Mientras eso no exista, dentro del escritorio la opción «Pestaña o sistema» falla con «No se compartió audio» (no hay
-pista de audio) y hay que usar «Micrófono».
+Ya está implementado en `web/app.js`: dentro del shell en Linux, la fuente «Pestaña o sistema» captura el dispositivo
+«GS Dot system audio» con `getUserMedia` (no `getDisplayMedia`, que acá no trae audio). El panel tiene un selector de
+dispositivo de entrada que lista esa fuente y los micrófonos, y recuerda el último elegido. En `?shell=desktop` el
+botón «ocultar panel» llama a `window.gsDot.hide()`.
 
 ### Windows / macOS
 

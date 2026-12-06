@@ -1,4 +1,7 @@
-# GS Dot transcriptor.
+# GS Dot transcriptor, SERVER mode (optional). The recommended way on your own
+# machine is the host launcher, scripts/gs-dot.sh (see README).
+# Inside the container only providers whose sign-in lives in auth.json work
+# (API keys are the safest: OAuth tokens rotate on the host). claude-bridge does not.
 #   PI_AUTH_FILE=~/.gentle-shell/agent/auth.json docker compose up -d --build
 #   -> http://localhost:4318
 # Every setting has a default; override any of them in your shell or in a .env
@@ -12,7 +15,7 @@ services:
     environment:
       TRANSLATOR: ${TRANSLATOR:-pi}
       TRANSLATOR_CMD: ${TRANSLATOR_CMD:-gentle-shell --}
-      # claude-bridge does not work inside the container: pick an OAuth/API-key provider.
+      # Initial model only; the dot's settings (gear) choose it afterwards and persist it.
       TRANSLATOR_MODEL: ${TRANSLATOR_MODEL:-openai-codex/gpt-5.6-luna}
       TRANSLATOR_TIMEOUT_S: ${TRANSLATOR_TIMEOUT_S:-45}
       TRANSLATOR_RESET_EVERY: ${TRANSLATOR_RESET_EVERY:-25}
@@ -23,7 +26,8 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_STT_MODEL: ${OPENAI_STT_MODEL:-gpt-4o-transcribe}
       MIN_SILENCE_MS: ${MIN_SILENCE_MS:-600}
-      MAX_SEGMENT_S: ${MAX_SEGMENT_S:-12}
+      STREAM_INTERVAL_S: ${STREAM_INTERVAL_S:-0.6}
+      MAX_WINDOW_S: ${MAX_WINDOW_S:-15}
     security_opt:
       - no-new-privileges:true
     cap_drop:

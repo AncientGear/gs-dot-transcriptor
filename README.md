@@ -1,108 +1,154 @@
 # GS Dot · Transcriptor
 
-Un asistente que **escucha** (tu micrófono o el audio de una pestaña/pantalla), **transcribe** lo que oyes y lo **traduce en vivo** entre inglés y español. Muestra las dos columnas en un panel de subtítulos. Lo controlas con ▶ / ❚❚ / ■.
+Un asistente que **escucha** (el audio del sistema o tu micrófono), **transcribe en tiempo real** lo que oyes y lo **traduce en vivo** entre inglés y español. Aparece como un panel flotante encima de lo que estés haciendo, igual que [Gentle Dot](https://github.com/Gentleman-Programming/gentle-dot): `Ctrl+Alt+Space` lo abre y lo esconde, y adentro tiene ▶ / ❚❚ / ■.
 
-Toma la idea de [Gentle Dot](https://github.com/Gentleman-Programming/gentle-dot): un servicio que corre en Docker, levanta el motor del agente (**Gentle Shell / Pi en modo RPC**) como proceso hijo y expone todo a una UI web por WebSocket. Para traducir reutiliza los modelos y las cuentas que ya tienes configurados en Gentle Shell.
+Sigue la misma idea que Gentle Dot: un daemon levanta el motor del agente (**Gentle Shell / Pi en modo RPC**) como proceso hijo y lo expone a la UI por WebSocket. El daemon corre **en tu máquina**, con tu propio home de Gentle Shell, así que traduce con cualquier modelo que uses en la terminal, **`claude-bridge` incluido**. El modelo se elige desde los ajustes del dot (⚙).
 
 ```
-Navegador                                   Contenedor (FastAPI)
-┌───────────────────────────┐   PCM16     ┌──────────────────────────────────────────────┐
-│ getUserMedia / getDisplay │──16 kHz────▶│ Segmentador (pausas) ─▶ STT (faster-whisper) │
-│ AudioWorklet → 16 kHz     │   WS /ws    │                          │                   │
-│                           │◀────JSON────│ "segment" ◀──────────────┘                   │
-│ Panel: Transcripción │ ES │             │ "translation_delta" ◀─ gentle-shell --mode rpc│
-└───────────────────────────┘             └──────────────────────────────────────────────┘
+App de escritorio (Electron)              Daemon en el host (FastAPI)
+┌──────────────────────────────┐  PCM   ┌─────────────────────────────────────────────────┐
+│ Ctrl+Alt+Space · bandeja     │ 16 kHz │ Whisper en GPU (streaming, LocalAgreement)      │
+│ Panel siempre encima         │──WS───▶│   ├─▶ "partial" (texto vivo)                    │
+│  Transcripción │ Traducción  │◀─JSON──│   └─▶ "segment" ─▶ gentle-shell --mode rpc      │
+│  ⚙ modelo · fuente · idiomas │        │                    └─▶ "translation_delta"      │
+└──────────────────────────────┘        └─────────────────────────────────────────────────┘
 ```
 
-## Uso rápido (Docker)
+## Uso rápido
 
 ```sh
-PI_AUTH_FILE=~/.gentle-shell/agent/auth.json docker compose up -d --build
-# abre http://localhost:4318
+scripts/gs-dot.sh
 ```
 
-1. Elige la fuente:
-   - **Pestaña o sistema:** el navegador te pide qué compartir. Marca **«Compartir audio»**. En Linux funciona mejor compartiendo una *pestaña* de Chrome.
+La primera vez crea `.venv`, instala las dependencias de Python (más las librerías CUDA si hay una GPU NVIDIA) y Electron. Después abre el dot. Las siguientes veces arranca directo.
+
+1. `Ctrl+Alt+Space` (o el ícono de la bandeja) muestra u oculta el panel.
+2. Elegí la fuente:
+   - **Pestaña o sistema:** lo que suena en tu PC (reuniones, videos). En Linux la app crea el dispositivo «GS Dot system audio» con PipeWire.
    - **Micrófono.**
-2. Elige el idioma que se habla (o «Detectar») y a qué idioma traducir. El botón ⇄ los intercambia.
-3. **▶ Escuchar.** Se abre el panel de subtítulos con la transcripción a la izquierda y la traducción a la derecha, que se va escribiendo en streaming.
-   - **❚❚ Pausa:** termina la frase en curso y deja de escuchar. **▶** retoma.
-   - **■ Detener:** suelta el micrófono o la pestaña, termina de procesar lo que ya se oyó y vuelve a reposo.
-   - **⧉** (Chrome/Edge): saca el panel a una ventana flotante *Picture-in-Picture*, siempre encima, para leerlo sobre la reunión o el video.
-   - **⎘** copia todo, **⌫** limpia. Atajos: `Espacio` = escuchar/pausar, `S` = detener.
+3. Elegí el idioma que se habla (o «Detectar») y a cuál traducir.
+4. **▶**: la transcripción aparece mientras se habla (el texto aún no confirmado se ve atenuado) y cada línea se traduce apenas se confirma. **❚❚** pausa, **■** detiene y termina lo pendiente.
+5. **⚙ Ajustes:** lista los modelos que ofrece tu Gentle Shell, agrupados por proveedor y con filtro. El cambio aplica al instante sin reiniciar y queda guardado en `~/.config/gs-dot/settings.json`.
 
-La primera vez el contenedor descarga el modelo de Whisper al volumen `gs-dot-home`; el chip «transcripción» se pone verde cuando está listo.
+El ▶ queda deshabilitado mientras el modelo de Whisper carga. La primera vez lo descarga (~480 MB). Nunca se encola audio que no se puede procesar.
 
-### Tus cuentas dentro del contenedor
+Otros modos del lanzador:
 
-El contenedor monta tu `auth.json` **solo lectura** y lo copia a su propio home, de modo que Pi refresca los tokens OAuth ahí y nunca escribe en tu archivo. Si el archivo del host es más nuevo, reemplaza la copia del contenedor.
+```sh
+scripts/gs-dot.sh setup    # solo prepara el entorno
+scripts/gs-dot.sh daemon   # solo el daemon; abrí http://127.0.0.1:4318 en el navegador
+```
 
-> ⚠️ `claude-bridge` **no funciona dentro del contenedor**: depende de una extensión y de un CLI del host. Usa un proveedor que viva en `auth.json` (OAuth o API key), por ejemplo `openai-codex/…` u `opencode-go/…`. Para ver la lista: `gentle-shell -- --list-models`.
+En el navegador funciona igual, salvo el atajo global y el panel encima de todo. Ahí, para el audio del sistema, compartí una pestaña con «Compartir audio».
+
+## Latencia
+
+Medido con un discurso real en una GTX 1650 (Whisper `small`, `int8_float16`):
+
+| | Detrás del audio |
+| :-- | :-- |
+| Primer texto parcial | ~1.5 s |
+| Texto parcial mientras se habla | ~1.0–1.6 s |
+| Línea confirmada | ~1.4–1.6 s (peor caso ~2.8 s) |
+| Traducción completa (`opencode-go/claude-haiku-5-5`) | ~2.1 s (peor caso ~2.9 s) |
+| Traducción completa (`claude-bridge/claude-haiku-5-5`) | ~3.5 s (peor caso ~4.1 s) |
+
+"Pocos ms" no es físicamente alcanzable: una palabra tiene que oírse antes de transcribirse, y un LLM tarda cientos de ms en responder. Si se confirman varias líneas mientras el modelo está ocupado, se traducen juntas en un solo pedido, así nunca se acumula atraso. Sin GPU, Whisper corre en CPU (`int8`) y es más lento.
 
 ## Configuración
 
-Cada variable tiene un valor por defecto en `compose.yaml`. Puedes sobreescribirlas en tu shell o en un archivo `.env` junto a `compose.yaml`, que compose lee solo.
+Lo que se usa día a día (modelo de traducción, fuente, idiomas, dispositivo) se elige **dentro del dot**. Las variables de entorno quedan para ajustes avanzados:
 
 | Variable | Por defecto | Qué hace |
 | :-- | :-- | :-- |
-| `PI_AUTH_FILE` | — (obligatoria) | Ruta a tu `auth.json` (Gentle Shell: `~/.gentle-shell/agent/auth.json`; Pi: `~/.pi/agent/auth.json`) |
+| `GS_DOT_PORT` | `4318` | Puerto del daemon (solo `127.0.0.1`) |
 | `TRANSLATOR` | `pi` | `pi` traduce con Gentle Shell; `none` solo transcribe |
-| `TRANSLATOR_MODEL` | `openai-codex/gpt-5.6-luna` | Modelo en formato `proveedor/id` |
 | `TRANSLATOR_CMD` | `gentle-shell --` | Comando del motor (también sirve `pi`) |
-| `TRANSLATOR_TIMEOUT_S` | `45` | Tiempo máximo por frase; si se pasa, aborta y sigue |
-| `TRANSLATOR_RESET_EVERY` | `25` | Cada N frases abre una sesión nueva para que el costo no crezca |
-| `STT_PROVIDER` | `local` | `local` (faster-whisper, offline) u `openai` |
+| `TRANSLATOR_MODEL` | — | Modelo inicial si nunca elegiste uno en ⚙; si no, el modelo por defecto del motor |
+| `TRANSLATOR_TIMEOUT_S` | `45` | Tiempo máximo por traducción |
+| `TRANSLATOR_RESET_EVERY` | `25` | Cada N traducciones abre una sesión nueva para que el costo no crezca |
+| `STT_PROVIDER` | `local` | `local` (faster-whisper) u `openai` (sin timestamps por palabra, no recomendado en tiempo real) |
 | `WHISPER_MODEL` | `small` | `tiny`, `base`, `small`, `medium`, `large-v3`, `distil-large-v3` |
-| `WHISPER_DEVICE` | `cpu` | `cpu`, `cuda` o `auto` (si CUDA falla, cae a CPU) |
-| `OPENAI_API_KEY` / `OPENAI_STT_MODEL` | — / `gpt-4o-transcribe` | Solo con `STT_PROVIDER=openai` |
-| `MIN_SILENCE_MS` | `600` | Silencio que cierra una frase |
-| `MAX_SEGMENT_S` | `12` | Corte máximo si nadie hace pausa |
-| `GS_DOT_PUBLISHED_PORT` | `4318` | Puerto en `127.0.0.1` |
+| `WHISPER_DEVICE` | `auto` | `auto`, `cuda` o `cpu` (si CUDA falla, cae a CPU) |
+| `WHISPER_COMPUTE_TYPE` | `default` | `int8_float16` en GPU, `int8` en CPU |
+| `STREAM_INTERVAL_S` | `0.6` | Cada cuánto audio nuevo se re-transcribe |
+| `MAX_WINDOW_S` | `15` | Ventana máxima antes de forzar la confirmación |
+| `MIN_SILENCE_MS` | `600` | Silencio que cierra una línea |
+| `GS_DOT_CONFIG_DIR` | `~/.config/gs-dot` | Dónde se guardan los ajustes |
 
-## Desarrollo sin Docker
+La app de escritorio tiene su propia configuración (atajo global, posición del panel) en `~/.config/gs-dot-desktop/`. Ver [desktop/README.md](desktop/README.md).
 
-Usa tu `gentle-shell` local, con tu modelo por defecto, `claude-bridge` incluido.
+## Seguridad de la app de escritorio
+
+La página del panel recibe permiso de micrófono y de captura de pantalla. Por eso la app solo confía en el proceso que escucha en el puerto si es el daemon que ella misma arrancó o un daemon de **tu usuario** lanzado desde este repo. Lo verifica en `/proc` al arrancar, al cargar el panel y en cada pedido de permiso. Cualquier otro proceso, incluido el contenedor de Docker, se rechaza. Detalle en [desktop/README.md](desktop/README.md).
+
+## Docker (modo servidor, opcional)
+
+Para correrlo en un servidor:
 
 ```sh
-python3 -m venv .venv && .venv/bin/pip install -r backend/requirements-dev.txt
-cd backend
-../.venv/bin/python -m app.main          # http://127.0.0.1:4318
-../.venv/bin/pytest -q                   # tests: segmentador, sesión, RPC con un Pi falso
+PI_AUTH_FILE=~/.gentle-shell/agent/auth.json docker compose up -d --build
+# http://localhost:4318 en el navegador
+```
 
-# prueba E2E: manda un audio al WebSocket y muestra segmentos y traducciones
+- El contenedor monta tu `auth.json` en solo lectura y lo copia adentro.
+- Usá un proveedor con **API key**: los tokens OAuth rotan en el host y la copia del contenedor queda invalidada (`invalidated oauth token`).
+- `claude-bridge` **no** funciona en Docker: necesita Claude Code y tu login del host. Para eso está el modo host.
+- La imagen usa CPU para Whisper.
+- La app de escritorio no se conecta al contenedor, a propósito.
+
+## Desarrollo
+
+```sh
+scripts/gs-dot.sh setup
+.venv/bin/pip install -r backend/requirements-dev.txt
+cd backend && ../.venv/bin/pytest -q       # 67 tests: streaming, sesión, ajustes, API, RPC con un Pi falso
+
+# prueba E2E: manda un audio al WebSocket a velocidad real y mide la latencia
 ffmpeg -i voz.wav -ac 1 -ar 16000 -f s16le /tmp/voz.pcm
-../.venv/bin/python ../scripts/ws_smoke.py /tmp/voz.pcm --target es
+../.venv/bin/python ../scripts/ws_smoke.py /tmp/voz.pcm --target es --realtime
+
+cd ../desktop && GS_DOT_SELFTEST=1 npm start   # autoprueba de la app de escritorio
 ```
 
 ## Cómo funciona
 
-- **Captura (navegador):** `getUserMedia` (micrófono) o `getDisplayMedia` (pestaña/pantalla; se descarta el video). Un `AudioWorklet` mezcla a mono, baja a 16 kHz, convierte a PCM16 y envía bloques de ~100 ms por el WebSocket.
-- **Segmentación (`backend/app/segmenter.py`):** detecta la voz por energía, con un piso de ruido adaptativo. Corta cada frase en las pausas o a los 12 s y guarda 150 ms previos para no perder la primera sílaba. Descarta los fragmentos casi sin voz, donde Whisper tiende a alucinar.
-- **STT (`backend/app/stt/`):** faster-whisper con `vad_filter`, o la API de OpenAI. Se elige con `STT_PROVIDER`.
-- **Traducción (`backend/app/translate/pi_rpc.py`):** un proceso `gentle-shell -- --mode rpc --no-session --no-tools --no-skills --no-context-files --thinking off` que vive todo el tiempo y recibe un system prompt de intérprete. Cada frase sale como un `prompt` JSONL; los `text_delta` se reenvían al navegador y `agent_settled` cierra la frase. Las dos frases anteriores viajan como contexto, que no se traduce. Si el proceso se cae, se reinicia en la frase siguiente; si una frase se pasa del tiempo, se manda `abort`.
-- **Sesión (`backend/app/session.py`):** máquina de estados `idle → listening ⇄ paused → stopping → idle`. La transcripción y la traducción corren en workers separados, así que un modelo lento no frena la transcripción. Si la frase ya está en el idioma de destino, no se llama al modelo.
+- **Captura:** el `AudioWorklet` mezcla a mono, baja a 16 kHz, convierte a PCM16 y envía bloques de ~100 ms.
+- **Transcripción en streaming (`backend/app/streaming.py`):** cada ~0.6 s de audio nuevo se re-transcribe la ventana sin confirmar, con el texto ya confirmado como contexto. Las palabras que coinciden en dos hipótesis seguidas se **confirman** (LocalAgreement-2); el resto es el **parcial**. Una línea se cierra en la puntuación, en una pausa o al pausar o detener.
+- **Whisper en GPU (`backend/app/stt/`):** las librerías CUDA vienen de pip (`requirements-gpu.txt`) y se precargan solas. El modelo se carga una sola vez y ▶ espera a que esté listo.
+- **Traducción (`backend/app/translate/pi_rpc.py`):** un proceso `gentle-shell -- --mode rpc --no-session --no-tools --no-skills --no-context-files --thinking off` vive todo el tiempo. Cada línea confirmada sale como un `prompt` JSONL, con las dos líneas anteriores como contexto, y los `text_delta` se reenvían al panel. El modelo se cambia por RPC (`get_available_models` / `set_model`) sin reiniciar. Si el proceso se cae, se reinicia y vuelve a aplicar el modelo guardado.
 
 ### Protocolo WebSocket (`/ws`)
 
 | Cliente → servidor | |
 | :-- | :-- |
 | binario | PCM16 LE, mono, 16 kHz |
-| `{"type":"start","targetLang":"es","sourceLang":"auto"}` | ▶ |
+| `{"type":"start","targetLang":"es","sourceLang":"auto"}` | ▶ (se rechaza con `error` `code:"not_ready"` si el modelo está cargando) |
 | `{"type":"pause"}` / `{"type":"resume"}` / `{"type":"stop"}` | ❚❚ / ▶ / ■ |
-| `{"type":"config","targetLang":"en","sourceLang":"es"}` | Cambia de idioma en caliente; aplica a las frases siguientes |
+| `{"type":"config","targetLang":"en","sourceLang":"es"}` | Cambia de idioma en caliente |
 
 | Servidor → cliente | |
 | :-- | :-- |
-| `hello` | Estado de los motores |
+| `hello` | Estado de los motores y modelo actual |
 | `state` | `idle`, `listening`, `paused`, `stopping` |
-| `segment` | `{id, text, lang, start, end}` |
-| `translation_delta` / `translation` | `{id, delta}` / `{id, text, targetLang, skipped?}` |
-| `error` | `{scope: "stt" \| "translate", message, id?}` |
+| `partial` | `{id, text, lang, stable}`: cola viva de la línea en curso (reemplaza, no suma) |
+| `segment` | `{id, text, lang, start, end}`: línea confirmada |
+| `translation_delta` / `translation` | `{ids, id, delta}` / `{ids, id, text, targetLang, skipped?}`; `ids` lista las líneas agrupadas |
+| `settings` | `{translatorModel}` cuando cambia el modelo |
+| `error` | `{scope, code?, message, id?, ids?}` |
+
+### API HTTP
+
+| | |
+| :-- | :-- |
+| `GET /api/status` | Estado de los motores, modelo actual y `modelError` |
+| `GET /api/models` | `{current, models:[{provider,id,name,...}]}` |
+| `GET` / `PUT /api/settings` | `{translatorModel}`; un modelo que no está disponible o una clave desconocida devuelven 400 y no se guarda nada |
 
 ## Limitaciones conocidas
 
-- Para traducir hay que estar conectado: el modelo responde con tus cuentas. La transcripción local funciona offline.
-- La traducción va frase por frase y en serie (entre 1.5 y 3 s por frase con un modelo rápido). Si alguien habla muy rápido, la columna de traducción puede quedar unos segundos atrás de la transcripción.
-- El audio del *sistema completo* depende del navegador y del sistema operativo. En Linux lo más fiable es compartir una pestaña de Chrome.
-- La imagen usa CPU. Para GPU NVIDIA hace falta una imagen base con CUDA y cuDNN, más `gpus: all` en compose. Eso todavía no está incluido.
-- No tiene autenticación: está pensado para `localhost`. Si lo expones, ponlo detrás de un proxy HTTPS con login, como hace Gentle Dot con Caddy.
+- Traducir necesita conexión (usa tus cuentas). Transcribir funciona offline.
+- El selector de modelos lista todo lo que conoce el motor, incluidos proveedores en los que no tenés sesión. Esos fallan al traducir y el error se ve en el panel.
+- Cambiar de modelo mientras se traduce espera a que termine la traducción en curso (hasta `TRANSLATOR_TIMEOUT_S`).
+- El audio del sistema en Linux sigue al dispositivo de salida que estaba por defecto al abrir la app. Si cambiás de salida, reabrí la app.
+- Sin autenticación: pensado para `127.0.0.1`.
