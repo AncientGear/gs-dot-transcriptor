@@ -29,8 +29,8 @@ translation model is chosen inside the dot. Baseline: commit 2f28b17 (web transc
 | ID | Specs | Route | Commit |
 | :-- | :-- | :-- | :-- |
 | T1 | S2, S5 | inline: prove faster-whisper on CUDA in the venv, pick model + compute type (done, L6) | — |
-| T2 | S2, S6 | writer: streaming STT (partials/finals) on GPU, incremental translation, readiness gate, single model load, bounded backlog, WS protocol + web rendering | — |
-| T3 | S3, S5, S6 | writer (parallel with T2): Electron app in `desktop/`: tray, global shortcut, always-on-top overlay, starts/attaches the host daemon, Linux system-audio capture | see L7 |
+| T2 | S2, S6 | writer: streaming STT (partials/finals) on GPU, incremental translation, readiness gate, single model load, bounded backlog, WS protocol + web rendering | ce79a05 (L9) |
+| T3 | S3, S5, S6 | writer (parallel with T2): Electron app in `desktop/`: tray, global shortcut, always-on-top overlay, starts/attaches the host daemon, Linux system-audio capture | e9bdcf7, 1d9e47f, 871eb87, ffffa0e (L7, L8) |
 | T4 | S4, S1, S3 | writer after T2: persisted settings store, engine model list + live switch via RPC, settings view in the dot; desktop integration in web (L7) | — |
 | T5 | S1, S5 | inline: host launcher, Docker as server mode, README/docs | — |
 
@@ -60,4 +60,14 @@ translation model is chosen inside the dot. Baseline: commit 2f28b17 (web transc
   with a tone). Web work moved to T4: input-device picker that includes that source (desktop/README.md "Lo que la UI web
   tiene que cambiar"), a hide-panel button via `window.gsDot.hide()`, and a compact layout for `?shell=desktop` where the
   window itself is the panel.
+- **L8** (T3 native review): lineage review-eace300fa27952b5 found R1-001 (unauthenticated port origin gets media
+  permission), R4-DAEMON-RACE, R4-ORPHAN-START → corrected in 1d9e47f; user authorized recover (scope_changed) to
+  review-1c6946d0e52662e8, which found R1-001 (TOCTOU after start), R4-001 (daemon starting but unbound), R4-002
+  (pw-loopback spawn error), R4-003 (unbounded spawnSync) → corrected in 871eb87; targeted validator rejected only the
+  1 s trust cache → lineage ESCALATED (native_stop_required, terminal). Cache removed afterwards in ffffa0e. Independent
+  verifier: unavailable (model error), not retried. Non-blocking follow-ups: R1-002 (generic 'media' also covers camera),
+  R1-003 (selftest temp files), R4-005 (second quit bypasses SIGKILL fallback).
+- **L9** (T2 result): streaming LocalAgreement-2 on GPU (small/int8_float16), partial/segment/translation{ids}
+  protocol, coalesced translation, readiness gate; 46 tests. Measured on jfk.pcm at 1×: first partial 1.6 s, partials
+  ~1.0–1.6 s behind speech, translation ~1.5 s after its line commits, 2.0–3.6 s after the audio. Verified in Chromium.
 - **L5** (user decisions): daemon "En el host, Docker opcional (recomendado)"; overlay "Electron"; STT "Whisper local en GPU (recomendado)".
