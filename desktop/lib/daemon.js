@@ -13,7 +13,9 @@ const { once } = require('node:events');
 const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
-const { listenerPid, describe } = require('./listener');
+const { listenerPid, describe, isRepoDaemon, startingDaemonPids } = require('./listener');
+
+const TRUST_CACHE_MS = 1_000;
 
 const HEALTH_TIMEOUT_MS = 60_000;
 const HEALTH_POLL_MS = 500;
@@ -72,8 +74,10 @@ class Daemon {
   }
 
   async start() {
-    if (await portInUse(this.port)) {
-      // Maybe our daemon is still starting: wait for it, never spawn a second one.
+    const starting = process.platform === 'linux'
+      && startingDaemonPids(fs.realpathSync(this.backendDir), this.port).length > 0;
+    if (starting || (await portInUse(this.port))) {
+      // Our daemon may still be starting (bound or not): wait for it, never spawn a second one.
       await this._waitForHealth();
       this._verifyListener(null);
       this.mode = 'attached';
@@ -84,6 +88,24 @@ class Daemon {
     await this._waitForHealth();
     this._verifyListener(this.child.pid);
     return this;
+  }
+
+  /**
+   * Re-check, right now, that the port still belongs to the daemon we verified
+   * (it could have exited and been replaced). Used before loading the page and
+   * before every permission grant; cached briefly because /proc scans cost.
+   */
+  isTrusted() {
+    if (this._trust && Date.now() - this._trust.at < TRUST_CACHE_MS) return this._trust.ok;
+    let ok = false;
+    try {
+      this._verifyListener(this.mode === 'spawned' ? this.child.pid : null);
+      ok = this.mode !== null;
+    } catch {
+      ok = false;
+    }
+    this._trust = { at: Date.now(), ok };
+    return ok;
   }
 
   /** Refuse to use the port unless its listener is the expected gs-dot daemon. */
@@ -101,12 +123,7 @@ class Daemon {
       ok = pid === expectedPid;
     } else {
       const info = pid ? describe(pid) : null;
-      ok = Boolean(
-        info &&
-          info.uid === process.getuid() &&
-          info.cwd === fs.realpathSync(this.backendDir) &&
-          info.argv.includes('app.main'),
-      );
+      ok = isRepoDaemon(info, fs.realpathSync(this.backendDir));
     }
     if (!ok) {
       throw new Error(
@@ -150,6 +167,7 @@ class Daemon {
       this._log(`=== ${new Date().toISOString()} el daemon terminó (code ${code}, signal ${signal}) ===`);
     });
     this.child.on('error', (err) => {
+      this.exit = this.exit || { code: null, signal: `spawn error: ${err && err.message}` };
       this._log(`=== error del proceso: ${err && err.message} ===`);
     });
   }

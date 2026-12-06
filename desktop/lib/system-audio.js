@@ -26,6 +26,7 @@ const path = require('node:path');
 
 const SOURCE_NAME = 'gs-dot-system-audio';
 const SOURCE_LABEL = 'GS Dot system audio';
+const SYNC_TIMEOUT_MS = 3_000; // PipeWire CLIs must never hang the main process
 const START_TIMEOUT_MS = 6_000;
 const POLL_MS = 400;
 
@@ -43,12 +44,12 @@ function hasCommand(command) {
 }
 
 function defaultSinkName() {
-  const inspect = spawnSync('wpctl', ['inspect', '@DEFAULT_AUDIO_SINK@'], { encoding: 'utf8' });
+  const inspect = spawnSync('wpctl', ['inspect', '@DEFAULT_AUDIO_SINK@'], { encoding: 'utf8', timeout: SYNC_TIMEOUT_MS });
   if (inspect.status === 0 && inspect.stdout) {
     const match = inspect.stdout.match(/node\.name = "([^"]+)"/);
     if (match) return match[1];
   }
-  const dump = spawnSync('pw-dump', [], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const dump = spawnSync('pw-dump', [], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: SYNC_TIMEOUT_MS });
   if (dump.status === 0 && dump.stdout) {
     try {
       for (const entry of JSON.parse(dump.stdout)) {
@@ -63,7 +64,7 @@ function defaultSinkName() {
 }
 
 function sourceExists() {
-  const dump = spawnSync('pw-dump', [], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const dump = spawnSync('pw-dump', [], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: SYNC_TIMEOUT_MS });
   if (dump.status !== 0 || !dump.stdout) return false;
   // pw-loopback names the source device `output.<name>` and its capture stream
   // `input.<name>`; only the `Audio/Source` node is a capture device.
@@ -94,7 +95,7 @@ class SystemAudioBridge {
     if (process.env.GS_DOT_NO_SYSTEM_AUDIO === '1') return { supported: false, reason: 'GS_DOT_NO_SYSTEM_AUDIO=1' };
     if (!hasCommand('pw-loopback')) return { supported: false, reason: 'falta pw-loopback (PipeWire)' };
     if (!hasCommand('pw-dump')) return { supported: false, reason: 'falta pw-dump (PipeWire)' };
-    const pipewire = spawnSync('pw-cli', ['info', '0'], { encoding: 'utf8' });
+    const pipewire = spawnSync('pw-cli', ['info', '0'], { encoding: 'utf8', timeout: SYNC_TIMEOUT_MS });
     if (pipewire.status !== 0) return { supported: false, reason: 'PipeWire no responde' };
     return { supported: true, reason: null };
   }
@@ -138,6 +139,11 @@ class SystemAudioBridge {
     this.child.on('exit', (code, signal) => {
       if (!this.stopping) this.log(`pw-loopback terminó (code ${code}, signal ${signal})`);
     });
+    // Without a listener a failed spawn would crash the main process; degrade to mic-only instead.
+    this.child.on('error', (err) => {
+      this.spawnError = err;
+      this.log(`pw-loopback no arrancó: ${err.message}; sigo sólo con micrófono`);
+    });
 
     const deadline = Date.now() + START_TIMEOUT_MS;
     while (Date.now() < deadline) {
@@ -146,7 +152,7 @@ class SystemAudioBridge {
         this.log(`audio del sistema disponible como "${SOURCE_LABEL}" (sink ${this.sinkName})`);
         return true;
       }
-      if (this.child.exitCode !== null) break;
+      if (this.child.exitCode !== null || this.spawnError) break;
       await sleep(POLL_MS);
     }
 

@@ -40,17 +40,33 @@ function listenerPid(port) {
   return null;
 }
 
-/** uid, cwd and argv of a process we own, or null. */
+/** uid, cwd, argv and GS_DOT_PORT of a process we own, or null. */
 function describe(pid) {
   try {
     const status = fs.readFileSync(`/proc/${pid}/status`, 'utf8');
     const uid = Number(/^Uid:\s+(\d+)/m.exec(status)[1]);
     const cwd = fs.readlinkSync(`/proc/${pid}/cwd`);
     const argv = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
-    return { uid, cwd, argv };
+    const env = fs.readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0');
+    const portVar = env.find((e) => e.startsWith('GS_DOT_PORT='));
+    const port = Number(portVar ? portVar.slice('GS_DOT_PORT='.length) : 4318); // backend default
+    return { uid, cwd, argv, port };
   } catch {
     return null;
   }
 }
 
-module.exports = { listenerPid, describe };
+/** True when `info` describes a gs-dot daemon of this user started from `backendDir`. */
+function isRepoDaemon(info, backendDir) {
+  return Boolean(info && info.uid === process.getuid() && info.cwd === backendDir && info.argv.includes('app.main'));
+}
+
+/** Our own gs-dot daemons for `port` that may still be starting (not listening yet). */
+function startingDaemonPids(backendDir, port) {
+  return fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d)).map(Number).filter((pid) => {
+    const info = describe(pid);
+    return isRepoDaemon(info, backendDir) && info.port === port;
+  });
+}
+
+module.exports = { listenerPid, describe, isRepoDaemon, startingDaemonPids };

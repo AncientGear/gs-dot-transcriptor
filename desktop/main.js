@@ -103,7 +103,7 @@ async function bootstrap() {
   if (daemon.mode === 'spawned') log(`log del daemon: ${daemon.logFile}`);
 
   settings = loadSettings(userDataDir);
-  configureSession(daemon.baseUrl);
+  configureSession(daemon);
 
   // Give the renderer a system-audio input device before the page is loaded.
   systemAudio = new SystemAudioBridge({ log });
@@ -177,7 +177,8 @@ function isLocalOrigin(rawUrl, baseUrl) {
   }
 }
 
-function configureSession(baseUrl) {
+function configureSession(daemon) {
+  const { baseUrl } = daemon;
   const ses = session.defaultSession;
   // Microphone stays allowed for the local daemon page only; 'display-capture'
   // is the permission getDisplayMedia asks for. Everything else is denied.
@@ -185,13 +186,14 @@ function configureSession(baseUrl) {
 
   ses.setPermissionRequestHandler((webContents, permission, callback, details) => {
     const requestingUrl = details?.requestingUrl || details?.securityOrigin || webContents?.getURL() || '';
-    const granted = allowed.has(permission) && isLocalOrigin(requestingUrl, baseUrl);
+    // isTrusted(): the port must still belong to the verified daemon at grant time.
+    const granted = allowed.has(permission) && isLocalOrigin(requestingUrl, baseUrl) && daemon.isTrusted();
     if (!granted) log(`permiso denegado: ${permission} (${requestingUrl || 'origen desconocido'})`);
     callback(granted);
   });
 
   ses.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
-    return allowed.has(permission) && isLocalOrigin(requestingOrigin, baseUrl);
+    return allowed.has(permission) && isLocalOrigin(requestingOrigin, baseUrl) && daemon.isTrusted();
   });
 
   // getDisplayMedia inside Electron has no picker: we answer with the primary
@@ -297,6 +299,9 @@ function saveBounds() {
 
 function loadOverlay() {
   const url = `${daemon.baseUrl}${PANEL_URL_SUFFIX}`;
+  if (!daemon.isTrusted()) {
+    return Promise.reject(new Error(`${daemon.baseUrl} ya no es el daemon verificado de GS Dot; no cargo el panel.`));
+  }
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`El panel no cargó en 30 s: ${url}`)), 30_000);
     win.webContents.once('did-finish-load', () => {
