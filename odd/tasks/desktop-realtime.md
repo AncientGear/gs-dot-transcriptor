@@ -76,4 +76,8 @@ translation model is chosen inside the dot. Baseline: commit 2f28b17 (web transc
   Web: shell compact panel, device picker with "GS Dot system audio", gear settings. 67 tests. Verified in Chromium.
 - **L11** (T5 result): scripts/gs-dot.sh (setup idempotent, GPU reqs when nvidia-smi works, opens Electron; selftest
   ok through the launcher); compose.yaml documented as optional server mode with streaming env names; README rewritten.
+- **L12** (verification): independent gentle-ai-verify for Risk item 2 launched twice (T3 and final), both failed
+  with "assistant reported an error (unavailable)"; not retried. Independent proof for the desktop security surface is
+  MISSING. Evidence available: parent-run checks (impostor refused, replacement after verify → untrusted, Docker port
+  refused, no orphan, no double spawn) and the Electron selftest ok=true.
 - **L5** (user decisions): daemon "En el host, Docker opcional (recomendado)"; overlay "Electron"; STT "Whisper local en GPU (recomendado)".
