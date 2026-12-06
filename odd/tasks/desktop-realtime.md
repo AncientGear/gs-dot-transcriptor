@@ -80,4 +80,10 @@ translation model is chosen inside the dot. Baseline: commit 2f28b17 (web transc
   with "assistant reported an error (unavailable)"; not retried. Independent proof for the desktop security surface is
   MISSING. Evidence available: parent-run checks (impostor refused, replacement after verify → untrusted, Docker port
   refused, no orphan, no double spawn) and the Electron selftest ok=true.
+- **L13** (verification, retry after user switched the verifier model): gentle-ai-verify at f7a59c9 → S3 pass,
+  S5 pass (desktop part), S6 pass (shell part); no blocker. Probes: own daemon spawned/trusted/stopped; second instance
+  attaches; impostor refused; replaced listener → untrusted; Docker 4318 refused; selftest ok=true; nothing left
+  running. Advisories: (1) no will-navigate/setWindowOpenHandler — foreign page can sit in the overlay but gets no
+  permissions or effective IPC; (2) selftest-mode startup timeout exits via app.exit and orphans the spawned daemon;
+  (3) 'media' also grants camera (R1-002); (4) selftest writes to the real ~/.config/gs-dot-desktop.
 - **L5** (user decisions): daemon "En el host, Docker opcional (recomendado)"; overlay "Electron"; STT "Whisper local en GPU (recomendado)".
