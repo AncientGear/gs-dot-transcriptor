@@ -14,10 +14,13 @@
 const { app, BrowserWindow, Tray, Menu, globalShortcut, session, ipcMain, shell, dialog, screen, desktopCapturer } =
   require('electron');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 const { Daemon } = require('./lib/daemon');
 const { DEFAULT_SHORTCUT, loadSettings, loadWindowState, saveWindowState } = require('./lib/store');
+const { defaultTokenFile, expandHome, readToken, sameOrigin } = require('./lib/auth');
+const { permissionDecision } = require('./lib/permissions');
 const { createTrayIcon } = require('./lib/icon');
 const { runSelfTest, REPORT_JSON, REPORT_PNG } = require('./lib/selftest');
 const { SystemAudioBridge } = require('./lib/system-audio');
@@ -35,6 +38,9 @@ const PANEL_URL_SUFFIX = '/?shell=desktop';
 
 const log = (...args) => console.log('[gs-dot]', ...args);
 
+// Never let the key reach a log: the panel URL carries it once, in the hash.
+const sanitizeUrl = (value) => String(value || '').replace(/#token=.*$/, '#token=…');
+
 let daemon = null;
 let systemAudio = null;
 let win = null;
@@ -43,6 +49,8 @@ let settings = null;
 let activeShortcut = null;
 let quitting = false;
 let saveBoundsTimer = null;
+let tokenFile = null; // where the daemon's access key lives (S2)
+let accessToken = null; // the key itself, kept only in memory
 
 // ---------------------------------------------------------------- lifecycle
 
@@ -95,14 +103,39 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
 
 async function bootstrap() {
   const userDataDir = app.getPath('userData');
-  daemon = new Daemon({ repoRoot: REPO_ROOT, port: PORT, userDataDir });
+  settings = loadSettings(userDataDir);
+  // A configured daemon (env or settings.json) is attached to, never replaced:
+  // it may be a container whose key file we read elsewhere (S2/S4).
+  const configuredUrl = (process.env.GS_DOT_URL || '').trim() || settings.daemonUrl || '';
+  tokenFile = expandHome(
+    (process.env.GS_DOT_TOKEN_FILE || '').trim() || settings.tokenFile || defaultTokenFile(),
+    os.homedir(),
+  );
+  daemon = new Daemon({
+    repoRoot: REPO_ROOT,
+    port: PORT,
+    userDataDir,
+    baseUrl: configuredUrl || undefined,
+    allowSpawn: !configuredUrl,
+  });
   if (SELFTEST) log(`selftest activo; reporte en ${REPORT_JSON} y captura en ${REPORT_PNG}`);
 
   await daemon.start();
   log(`daemon ${daemon.mode === 'attached' ? 'ya estaba corriendo, me conecto' : 'arrancado por la app'}: ${daemon.baseUrl}`);
   if (daemon.mode === 'spawned') log(`log del daemon: ${daemon.logFile}`);
 
-  settings = loadSettings(userDataDir);
+  const proof = await verifyAccess('arranque');
+  if (!proof.ok) {
+    throw new Error(
+      `No pude verificar que ${daemon.baseUrl} sea el daemon de GS Dot con la clave de ${tokenFile}:\n` +
+        `${proof.reason}\n\nRevisa que la clave corresponda a ese daemon (S2, README).`,
+    );
+  }
+  log(
+    `daemon verificado con la clave (${proof.ms.toFixed(1)} ms; ` +
+      `defensa local: ${proof.local.detail}); clave en ${tokenFile}`,
+  );
+
   configureSession(daemon);
 
   // Give the renderer a system-audio input device before the page is loaded.
@@ -115,7 +148,7 @@ async function bootstrap() {
 
   try {
     await loadOverlay();
-    log(`panel cargado: ${win.webContents.getURL()}`);
+    log(`panel cargado: ${sanitizeUrl(win.webContents.getURL())}`);
   } catch (err) {
     if (SELFTEST) {
       await finishSelfTest(registered, err);
@@ -127,6 +160,14 @@ async function bootstrap() {
   if (SELFTEST) await finishSelfTest(registered);
 }
 
+/** Re-read the key and prove the daemon holds it. Used before the load and on every grant. */
+async function verifyAccess(reason) {
+  accessToken = readToken(tokenFile);
+  const proof = await daemon.verifyKey(accessToken);
+  if (!proof.ok) log(`clave de acceso no verificada (${reason}): ${proof.reason}`);
+  return proof;
+}
+
 async function finishSelfTest(registered, loadError) {
   const report = await runSelfTest({
     win,
@@ -136,6 +177,7 @@ async function finishSelfTest(registered, loadError) {
     shortcutRegistered: Boolean(activeShortcut) && registered && globalShortcut.isRegistered(activeShortcut),
     displayAudioMode: LOOPBACK_AUDIO ? 'loopback' : 'loopback-unavailable-on-this-platform',
     trayReady: Boolean(tray),
+    tokenFile,
   });
   if (loadError) log(`error de carga durante el selftest: ${loadError.message}`);
   if (report && report.ok === false) {
@@ -169,37 +211,59 @@ function fatal(err) {
 
 // ---------------------------------------------------------------- permissions
 
-function isLocalOrigin(rawUrl, baseUrl) {
-  try {
-    return new URL(rawUrl).origin === new URL(baseUrl).origin;
-  } catch {
-    return false;
-  }
-}
-
 function configureSession(daemon) {
   const { baseUrl } = daemon;
   const ses = session.defaultSession;
-  // Microphone stays allowed for the local daemon page only; 'display-capture'
-  // is the permission getDisplayMedia asks for. Everything else is denied.
-  const allowed = new Set(['media', 'display-capture']);
 
   ses.setPermissionRequestHandler((webContents, permission, callback, details) => {
     const requestingUrl = details?.requestingUrl || details?.securityOrigin || webContents?.getURL() || '';
-    // isTrusted(): the port must still belong to the verified daemon at grant time.
-    const granted = allowed.has(permission) && isLocalOrigin(requestingUrl, baseUrl) && daemon.isTrusted();
-    if (!granted) log(`permiso denegado: ${permission} (${requestingUrl || 'origen desconocido'})`);
-    callback(granted);
+    const decision = permissionDecision({ permission, details, requestingUrl, trusted: daemon.isTrusted(), baseUrl });
+    if (!decision.allowed) {
+      log(`permiso denegado: ${permission} (${decision.reason})`);
+      callback(false);
+      return;
+    }
+    // A grant always re-verifies with a fresh nonce, never on the cached proof.
+    verifyAccess(`permiso ${permission}`)
+      .then((proof) => {
+        const allowed = proof.ok && daemon.isTrusted();
+        if (!allowed) log(`permiso denegado: ${permission} (${proof.reason})`);
+        callback(allowed);
+      })
+      .catch((err) => {
+        log(`permiso denegado: ${permission} (${err.message})`);
+        callback(false);
+      });
   });
 
-  ses.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
-    return allowed.has(permission) && isLocalOrigin(requestingOrigin, baseUrl) && daemon.isTrusted();
+  ses.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+    // Electron calls this synchronously: it can only consult the last proof.
+    const decision = permissionDecision({
+      permission,
+      details,
+      requestingUrl: requestingOrigin,
+      trusted: daemon.isTrusted(),
+      baseUrl,
+    });
+    return decision.allowed;
   });
 
   // getDisplayMedia inside Electron has no picker: we answer with the primary
   // screen. Audio loopback is Windows-only (see LOOPBACK_AUDIO)
   ses.setDisplayMediaRequestHandler(async (request, callback) => {
     try {
+      const origin = request.securityOrigin || request.frame?.url || '';
+      if (!sameOrigin(origin, baseUrl)) {
+        log(`getDisplayMedia denegado: origen ${origin || 'desconocido'}`);
+        callback(null);
+        return;
+      }
+      const proof = await verifyAccess('captura de pantalla');
+      if (!proof.ok) {
+        log(`getDisplayMedia denegado: ${proof.reason}`);
+        callback(null);
+        return;
+      }
       const sources = await desktopCapturer.getSources({
         types: ['screen'],
         thumbnailSize: { width: 0, height: 0 },
@@ -284,6 +348,20 @@ function createOverlayWindow() {
   overlay.on('resize', scheduleSaveBounds);
   overlay.on('move', scheduleSaveBounds);
 
+  // The panel is the daemon page: it may not navigate away, and it may not open
+  // windows (the key lives in its URL hash; a foreign page must never see it).
+  const blockNavigation = (event, url) => {
+    if (sameOrigin(url, daemon.baseUrl)) return;
+    log(`navegación bloqueada: ${sanitizeUrl(url)}`);
+    if (event && typeof event.preventDefault === 'function') event.preventDefault();
+  };
+  overlay.webContents.on('will-navigate', blockNavigation);
+  overlay.webContents.on('will-redirect', blockNavigation);
+  overlay.webContents.setWindowOpenHandler(({ url }) => {
+    log(`ventana emergente bloqueada: ${sanitizeUrl(url)}`);
+    return { action: 'deny' };
+  });
+
   return overlay;
 }
 
@@ -297,13 +375,18 @@ function saveBounds() {
   saveWindowState(app.getPath('userData'), win.getBounds());
 }
 
-function loadOverlay() {
-  const url = `${daemon.baseUrl}${PANEL_URL_SUFFIX}`;
-  if (!daemon.isTrusted()) {
-    return Promise.reject(new Error(`${daemon.baseUrl} ya no es el daemon verificado de GS Dot; no cargo el panel.`));
+async function loadOverlay() {
+  const proof = await verifyAccess('cargar el panel');
+  if (!proof.ok) {
+    throw new Error(
+      `${daemon.baseUrl} no demostró tener la clave de acceso (${proof.reason}); no cargo el panel.`,
+    );
   }
+  // The key travels in the hash: the UI stores it in sessionStorage and removes
+  // it from the address bar; it is never sent as part of the page request.
+  const url = `${daemon.baseUrl}${PANEL_URL_SUFFIX}#token=${encodeURIComponent(accessToken)}`;
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`El panel no cargó en 30 s: ${url}`)), 30_000);
+    const timer = setTimeout(() => reject(new Error(`El panel no cargó en 30 s: ${sanitizeUrl(url)}`)), 30_000);
     win.webContents.once('did-finish-load', () => {
       clearTimeout(timer);
       resolve();
@@ -311,7 +394,7 @@ function loadOverlay() {
     win.webContents.once('did-fail-load', (event, code, description, validatedURL, isMainFrame) => {
       if (!isMainFrame) return;
       clearTimeout(timer);
-      reject(new Error(`No pude cargar ${validatedURL}: ${description} (${code})`));
+      reject(new Error(`No pude cargar ${sanitizeUrl(validatedURL)}: ${description} (${code})`));
     });
     win.loadURL(url).catch((err) => {
       clearTimeout(timer);
@@ -355,6 +438,12 @@ function createTray() {
   refreshTrayMenu();
 }
 
+/** The browser is a normal client: same UI, same key, in the URL hash once. */
+function openInBrowser() {
+  const url = `${daemon.baseUrl}/#token=${encodeURIComponent(accessToken || '')}`;
+  shell.openExternal(url).catch((err) => log(`no pude abrir el navegador: ${err.message}`));
+}
+
 function refreshTrayMenu() {
   if (!tray) return;
   const visible = Boolean(win && !win.isDestroyed() && win.isVisible());
@@ -365,7 +454,7 @@ function refreshTrayMenu() {
         accelerator: activeShortcut || undefined,
         click: toggleOverlay,
       },
-      { label: 'Abrir en el navegador', click: () => shell.openExternal(daemon.baseUrl) },
+      { label: 'Abrir en el navegador', click: openInBrowser },
       { type: 'separator' },
       { label: 'Salir', click: () => app.quit() },
     ]),
@@ -412,7 +501,7 @@ ipcMain.on('gs-dot:quit', (event) => {
 function isFromOverlay(event) {
   if (!daemon) return false;
   try {
-    return isLocalOrigin(event.senderFrame?.url || event.sender.getURL(), daemon.baseUrl);
+    return sameOrigin(event.senderFrame?.url || event.sender.getURL(), daemon.baseUrl);
   } catch {
     return false;
   }

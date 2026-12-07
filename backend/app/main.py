@@ -15,6 +15,7 @@ from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import auth
 from .config import SUPPORTED_LANGS, settings
 from .session import ListeningSession
 from .store import ALLOWED_KEYS, SettingsStore
@@ -27,6 +28,27 @@ log = logging.getLogger("gs-dot")
 
 WEB_DIR = Path(os.environ.get("WEB_DIR", Path(__file__).resolve().parents[2] / "web"))
 MAX_FRAME_BYTES = 256 * 1024  # ~8 s of 16 kHz PCM16; the browser sends ~100 ms chunks
+HELLO_TIMEOUT_S = 5.0  # a client that never sends its hello is disconnected (S2)
+
+
+async def _authenticated(ws: WebSocket, key: str, timeout: float) -> bool:
+    """Wait for the client hello and compare the token in constant time (S2)."""
+    try:
+        message = await asyncio.wait_for(ws.receive(), timeout=timeout)
+    except (TimeoutError, WebSocketDisconnect):
+        return False
+    if message.get("type") != "websocket.receive":  # binary frames and disconnects are refused
+        return False
+    text = message.get("text")
+    if text is None:
+        return False
+    try:
+        hello = json.loads(text)
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(hello, dict) or hello.get("type") != "hello":
+        return False
+    return auth.matches(key, hello.get("token"))
 
 
 class Engines:
@@ -82,12 +104,19 @@ def create_app(
     *,
     engines_factory: Callable[[SettingsStore], Engines] = Engines,
     store: SettingsStore | None = None,
+    token_path: Path | str | None = None,
+    port: int | None = None,
+    hello_timeout: float = HELLO_TIMEOUT_S,
 ) -> FastAPI:
-    """Build the app; tests inject a fake engine factory and a throw-away store."""
+    """Build the app; tests inject a fake engine factory, a store and a key path."""
 
     @asynccontextmanager
     async def lifespan(instance: FastAPI):
         saved = store if store is not None else SettingsStore()
+        # The access key is created once per daemon home and reused (S2).
+        key_path = Path(token_path) if token_path is not None else auth.token_path()
+        instance.state.access_key = auth.load_or_create_key(key_path)
+        auth.log_startup_hint(instance.state.access_key, key_path, host=settings.host, port=app_port)
         # The engines read the saved model here, before they start (S4).
         engines = engines_factory(saved)
         instance.state.engines = engines
@@ -102,19 +131,56 @@ def create_app(
                 await warm
             await engines.translator.close()
 
+    app_port = settings.port if port is None else port
     app = FastAPI(title="gs-dot-transcriptor", lifespan=lifespan)
     app.state.engines = None
     app.state.store = store
     app.state.clients = set()
+    app.state.access_key = ""
+    app.state.hello_timeout = hello_timeout
+    app.state.allowed_origins = auth.default_origins(app_port) | auth.parse_allowed_origins(
+        os.environ.get("GS_DOT_ALLOWED_ORIGINS")
+    )
 
     async def broadcast(message: dict) -> None:
         for send in list(app.state.clients):
             with contextlib.suppress(Exception):
                 await send(message)
 
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        """Origin allowlist + Bearer key for /api/*; /health and the UI stay open."""
+        if request.url.path.startswith("/api/"):
+            if not auth.origin_allowed(request.headers.get("origin"), app.state.allowed_origins):
+                return JSONResponse(status_code=403, content={"error": "origin not allowed"})
+            if not auth.matches(app.state.access_key, auth.bearer_key(request.headers.get("authorization"))):
+                return JSONResponse(
+                    status_code=401,
+                    headers={"WWW-Authenticate": "Bearer"},
+                    content={"error": "missing or invalid access key"},
+                )
+        return await call_next(request)
+
     @app.get("/health")
     async def health() -> dict:
         return {"ok": True}
+
+    @app.post("/api/auth/challenge")
+    async def challenge(request: Request) -> JSONResponse:
+        """Prove we hold the key: HMAC-SHA256(key, client nonce) (desktop shell, S2)."""
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse(status_code=400, content={"error": "invalid JSON body"})
+        nonce = body.get("nonce") if isinstance(body, dict) else None
+        if not isinstance(nonce, str) or not 1 <= len(nonce) <= auth.NONCE_MAX_CHARS:
+            return JSONResponse(
+                status_code=400,
+                content={"error": f"nonce must be a string of 1 to {auth.NONCE_MAX_CHARS} characters"},
+            )
+        return JSONResponse(
+            {"algorithm": "hmac-sha256", "hmac": auth.challenge_response(app.state.access_key, nonce)}
+        )
 
     @app.get("/api/status")
     async def status() -> JSONResponse:
@@ -185,7 +251,16 @@ def create_app(
 
     @app.websocket("/ws")
     async def ws_endpoint(ws: WebSocket) -> None:
+        if not auth.origin_allowed(ws.headers.get("origin"), app.state.allowed_origins):
+            await ws.accept()
+            await ws.close(code=auth.CLOSE_FORBIDDEN_ORIGIN)
+            return
         await ws.accept()
+        # Nothing is sent -- not even the status hello -- before the client
+        # proves it has the key (S2).
+        if not await _authenticated(ws, app.state.access_key, app.state.hello_timeout):
+            await ws.close(code=auth.CLOSE_UNAUTHORIZED)
+            return
         engines: Engines = app.state.engines
         send_lock = asyncio.Lock()
 

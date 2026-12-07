@@ -9,14 +9,18 @@
 
 const { app } = require('electron');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+
+const { readToken, sameOrigin, verifyDaemon } = require('./auth');
 
 const REPORT_JSON = path.join(os.tmpdir(), 'gs-dot-selftest.json');
 const REPORT_PNG = path.join(os.tmpdir(), 'gs-dot-selftest.png');
 const PROBE_TIMEOUT_MS = 30_000;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const sanitizeUrl = (value) => String(value || '').replace(/#token=.*$/, '#token=…');
 
 // Contract check for the preload bridge (desktop/README.md).
 const PRELOAD_PROBE = `({
@@ -92,6 +96,15 @@ const AUDIO_PROBE = `(async () => {
     out.displayMediaError = String(err);
   }
 
+  // The camera must never be granted, not even to the daemon page (S2, R1-002).
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+    out.camera = { granted: true, videoTracks: stream.getVideoTracks().length };
+    stream.getTracks().forEach((t) => t.stop());
+  } catch (err) {
+    out.camera = { granted: false, error: String(err) };
+  }
+
   // The shell's PipeWire virtual source (see desktop/README.md).
   const systemDevice = (out.audioInputs || []).find((d) => /gs dot|monitor of|monitor/i.test(d.label || ''));
   out.systemSourceDevice = systemDevice || null;
@@ -120,12 +133,74 @@ function withTimeout(promise, ms, label) {
   ]);
 }
 
+/** The overlay may not leave the daemon origin, and may not open windows. */
+async function probeNavigation(win, baseUrl) {
+  const before = sanitizeUrl(win.webContents.getURL());
+  await win.webContents.executeJavaScript("location.assign('https://example.invalid/')", true).catch(() => {});
+  await sleep(700);
+  const after = win.webContents.getURL();
+  const windowOpenDenied = await win.webContents
+    .executeJavaScript("window.open('https://example.invalid/') === null", true)
+    .catch(() => null);
+  return {
+    before,
+    after: sanitizeUrl(after),
+    blocked: sameOrigin(after, baseUrl),
+    windowOpenDenied: windowOpenDenied === true,
+  };
+}
+
+/** A plain HTTP server squatting the port must not pass the challenge. */
+async function probeImpostor(token) {
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    if (req.url === '/health') res.end(JSON.stringify({ ok: true }));
+    else res.end(JSON.stringify({ algorithm: 'hmac-sha256', hmac: '0'.repeat(64) }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const proof = await verifyDaemon({ baseUrl: url, token });
+    return { url, healthWouldAnswer: true, ok: proof.ok, reason: proof.reason };
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+/** Cost of the key proof, so "grants re-verify" stays cheap enough. */
+async function timeVerification(daemon, token, runs = 20) {
+  const samples = [];
+  for (let index = 0; index < runs; index += 1) {
+    const proof = await daemon.verifyKey(token);
+    if (!proof.ok) return { ok: false, reason: proof.reason, samples };
+    samples.push(proof.ms);
+  }
+  const sorted = [...samples].sort((a, b) => a - b);
+  return {
+    ok: true,
+    runs,
+    minMs: sorted[0],
+    medianMs: sorted[Math.floor(sorted.length / 2)],
+    maxMs: sorted[sorted.length - 1],
+    meanMs: samples.reduce((sum, value) => sum + value, 0) / samples.length,
+  };
+}
+
 /**
  * @param {{ win: Electron.BrowserWindow, daemon: import('./daemon').Daemon,
  *           accelerator: string, shortcutRegistered: boolean,
  *           displayAudioMode: string }} options
  */
-async function runSelfTest({ win, daemon, systemAudio, accelerator, shortcutRegistered, displayAudioMode, trayReady }) {
+async function runSelfTest({
+  win,
+  daemon,
+  systemAudio,
+  accelerator,
+  shortcutRegistered,
+  displayAudioMode,
+  trayReady,
+  tokenFile,
+}) {
   const report = {
     startedAt: new Date().toISOString(),
     ok: false,
@@ -142,6 +217,8 @@ async function runSelfTest({ win, daemon, systemAudio, accelerator, shortcutRegi
       waylandDisplay: process.env.WAYLAND_DISPLAY || null,
     },
     daemon: { mode: daemon.mode, baseUrl: daemon.baseUrl, logFile: daemon.logFile, health: null },
+    auth: { tokenFile: tokenFile || null, verified: null, localDefence: null, verifyCost: null, impostor: null },
+    navigation: null,
     window: { url: null, screenshot: null, visible: null, alwaysOnTop: null },
     shortcut: { accelerator, registered: Boolean(shortcutRegistered) },
     displayAudioMode,
@@ -157,7 +234,7 @@ async function runSelfTest({ win, daemon, systemAudio, accelerator, shortcutRegi
     report.daemon.health = { status: res.status, body: await res.json().catch(() => null) };
 
     // 2. the overlay loaded the daemon page
-    report.window.url = win.webContents.getURL();
+    report.window.url = sanitizeUrl(win.webContents.getURL());
     report.window.visible = win.isVisible();
     report.window.alwaysOnTop = win.isAlwaysOnTop();
 
@@ -206,6 +283,17 @@ async function runSelfTest({ win, daemon, systemAudio, accelerator, shortcutRegi
     win.setBounds(before);
     await sleep(600);
 
+    // 7. the key proof: the real daemon passes, an impostor on another port does not
+    const token = readToken(tokenFile);
+    const proof = await daemon.verifyKey(token);
+    report.auth.verified = { ok: proof.ok, reason: proof.reason, ms: proof.ms };
+    report.auth.localDefence = proof.local;
+    report.auth.impostor = await probeImpostor(token);
+    report.auth.verifyCost = await timeVerification(daemon, token);
+
+    // 8. the panel cannot navigate away nor open windows
+    report.navigation = await probeNavigation(win, daemon.baseUrl);
+
     report.ok =
       Boolean(report.daemon.health && report.daemon.health.body && report.daemon.health.body.ok) &&
       report.shortcut.registered &&
@@ -216,7 +304,13 @@ async function runSelfTest({ win, daemon, systemAudio, accelerator, shortcutRegi
       report.preload.quit === 'function' &&
       Boolean(report.preload.platform) &&
       report.preload.hiddenViaIpc === true &&
-      report.windowState.persistedMovedBounds === true;
+      report.windowState.persistedMovedBounds === true &&
+      report.auth.verified.ok === true &&
+      report.auth.impostor.ok === false &&
+      report.auth.verifyCost.ok === true &&
+      report.navigation.blocked === true &&
+      report.navigation.windowOpenDenied === true &&
+      Boolean(report.audio && report.audio.camera && report.audio.camera.granted === false);
     if (systemAudio) report.systemAudio = systemAudio.describe();
   } catch (err) {
     report.error = err && err.message ? err.message : String(err);

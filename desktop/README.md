@@ -4,19 +4,22 @@ El panel de GS Dot como ventana flotante sobre cualquier aplicación, igual que 
 `Control+Alt+Space` (o el icono de la bandeja) y aparece la transcripción y la traducción encima de lo que estés
 haciendo, con ▶ / ❚❚ / ■ dentro.
 
-El panel **es la misma interfaz web** que ya sirve el daemon: la ventana carga `http://127.0.0.1:<puerto>/?shell=desktop`,
-así que no hay UI duplicada. Este directorio sólo aporta el caparazón: ventana, atajo, bandeja, permisos de audio y el
-arranque del daemon.
+El panel **es la misma interfaz web** que ya sirve el daemon: la ventana carga
+`http://127.0.0.1:<puerto>/?shell=desktop#token=<clave>`, así que no hay UI duplicada. Este directorio sólo aporta el
+caparazón: ventana, atajo, bandeja, permisos de audio y el arranque del daemon.
 
 ```
 desktop/
 ├── main.js             proceso principal: ventana, tray, atajo, permisos, IPC
 ├── preload.js          contrato window.gsDot (contextBridge)
-├── lib/daemon.js       attach o spawn del daemon del host + /health
+├── lib/daemon.js       attach o spawn del daemon + /health + prueba de la clave
+├── lib/auth.js         clave de acceso: leer el archivo y verificar el challenge
+├── lib/permissions.js  qué permiso se concede y a quién (sólo audio, sólo el daemon)
 ├── lib/system-audio.js fuente virtual de audio del sistema (PipeWire)
 ├── lib/store.js        settings.json y window-state.json
 ├── lib/icon.js         icono del tray (PNG embebido, sin red)
-└── lib/selftest.js     `GS_DOT_SELFTEST=1`: comprueba todo y escribe un informe
+├── lib/selftest.js     `GS_DOT_SELFTEST=1`: comprueba todo y escribe un informe
+└── test/               node --test: clave/challenge y política de permisos
 ```
 
 ## Requisitos
@@ -47,18 +50,28 @@ Al arrancar, la app queda **oculta**: se abre con el atajo o desde la bandeja.
 | Memoria | Posición y tamaño en `window-state.json`; se ignoran si quedan fuera de todas las pantallas |
 | Salir | Cierra la ventana a la bandeja; `Salir` (bandeja o `window.gsDot.quit()`) termina la app y el daemon si lo arrancó ella |
 
-### Atajo configurable
+### Atajo, daemon y clave
 
 No hay UI para esto: se edita `settings.json` en la carpeta de datos de la app
 (`${XDG_CONFIG_HOME:-~/.config}/gs-dot-desktop/settings.json`):
 
 ```json
-{ "shortcut": "Control+Alt+Space" }
+{
+  "shortcut": "Control+Alt+Space",
+  "daemonUrl": "http://127.0.0.1:4318",
+  "tokenFile": "/ruta/a/gs-dot/token"
+}
 ```
 
-Cualquier acelerador de Electron vale (`Super+Shift+D`, `Control+Alt+T`, …). Se aplica al arrancar. Si el atajo está
-ocupado por otra aplicación, la app intenta el valor por defecto y, si tampoco, avisa por consola y deja sólo la
-bandeja. El archivo se crea con el valor por defecto la primera vez.
+- `shortcut`: cualquier acelerador de Electron vale (`Super+Shift+D`, `Control+Alt+T`, …). Se aplica al arrancar. Si el
+  atajo está ocupado por otra aplicación, la app intenta el valor por defecto y, si tampoco, avisa por consola y deja
+  sólo la bandeja. El archivo se crea con el valor por defecto la primera vez.
+- `daemonUrl` (o `GS_DOT_URL`): a qué daemon conectarse. Sin él se usa `http://127.0.0.1:${GS_DOT_PORT:-4318}`.
+- `tokenFile` (o `GS_DOT_TOKEN_FILE`): dónde está la clave de acceso. Sin él se usa
+  `<GS_DOT_CONFIG_DIR o $XDG_CONFIG_HOME/gs-dot>/token`, que es la del daemon del host.
+
+Si configurás `daemonUrl`, la app **nunca arranca un daemon propio**: se conecta al que ya está escuchando (por ejemplo
+el de un contenedor con el puerto publicado) y verifica su clave antes de dar permisos.
 
 ## Daemon
 
@@ -70,12 +83,18 @@ Al arrancar, la app:
    (`<repo>` se resuelve subiendo un nivel desde `desktop/`; el intérprete se puede cambiar con `GS_DOT_PYTHON`).
 3. Espera a `/health` hasta **60 s**. Si el proceso muere (código o señal) o no responde, muestra un diálogo con el
    error y la ruta del log, y sale.
-4. **Verifica quién escucha en el puerto** antes de cargar la página, porque esa página recibe permiso de micrófono y
-   pantalla. En Linux mira el dueño del socket en `/proc`: tiene que ser el hijo que arrancó la app, o un daemon de **tu
-   usuario** cuyo `cwd` sea `<repo>/backend` y que corra `app.main`. Cualquier otro proceso (otro servicio, otro usuario,
-   o el contenedor de Docker, que escucha vía `docker-proxy` de root) se **rechaza** con un error. En otras plataformas
-   sólo acepta el daemon que arrancó ella.
-5. **Sólo mata el daemon que arrancó él** (también si se cierra mientras arranca), en `before-quit`: `SIGTERM`, y
+4. **Verifica que el daemon tiene la clave de acceso** (`lib/auth.js`), antes de cargar la página y otra vez en cada
+   pedido de permiso. La app lee la clave del archivo (arriba) y manda `POST /api/auth/challenge` con un nonce nuevo
+   de 32 bytes; el daemon responde `HMAC-SHA256(clave, nonce)` y la app lo compara con su propio cálculo en tiempo
+   constante. El nonce nuevo en cada intento impide repetir una respuesta capturada, y el pedido exige `Bearer`, así
+   que un impostor en el puerto ni siquiera puede reenviarlo al daemon real. Costo medido: ~1 ms (selftest: 20
+   corridas, mediana 1,0 ms, peor 4,1 ms).
+5. Como defensa **extra** local (no obligatoria), en Linux mira el dueño del socket en `/proc`: si el proceso que
+   escucha es de tu usuario y no es un daemon de este repo, lo rechaza; si no se puede ver (otro usuario, o
+   `docker-proxy` de root en Docker) decide la clave.
+6. El panel se carga como `<daemonUrl>/?shell=desktop#token=<clave>`: la UI guarda la clave en `sessionStorage` y la
+   borra de la barra de direcciones. La ventana no puede navegar a otro origen ni abrir ventanas.
+7. **Sólo mata el daemon que arrancó él** (también si se cierra mientras arranca), en `before-quit`: `SIGTERM`, y
    `SIGKILL` si sigue vivo 5 s después. Un daemon que ya estaba corriendo (por ejemplo
    `cd backend && ../.venv/bin/python -m app.main`) sigue vivo.
 
@@ -89,18 +108,29 @@ Dónde vive todo lo de la app:
 
 ```
 ~/.config/gs-dot-desktop/
-├── settings.json        atajo global
+├── settings.json        atajo global, daemonUrl, tokenFile
 ├── window-state.json    posición/tamaño del panel
 └── logs/daemon.log      salida del daemon cuando lo arranca la app
 ```
 
+La clave de acceso la crea el daemon y vive en **`~/.config/gs-dot/token`** (archivo `0600`, directorio `0700`; o bajo
+`GS_DOT_CONFIG_DIR`). La app de escritorio la lee de ahí; el navegador la recibe por `#token=` en la URL. Nunca se
+escribe en los logs: el daemon sólo imprime la URL con la clave cuando la salida es una terminal y no está en Docker
+(`GS_DOT_VPS=1` lo desactiva).
+
 ## Permisos y seguridad
 
 - `nodeIntegration: false`, `contextIsolation: true`, `sandbox: true` en el renderer.
-- `setPermissionRequestHandler` / `setPermissionCheckHandler`: se concede **sólo** `media` y `display-capture`, y **sólo**
-  al origen del daemon (`http://127.0.0.1:<puerto>`). Todo lo demás se deniega.
-- `getDisplayMedia` no abre selector: `setDisplayMediaRequestHandler` devuelve la pantalla principal (el audio de la
-  pestaña/pantalla se explica abajo).
+- La autoridad es la **prueba de la clave** (challenge/HMAC, arriba), no el dueño del socket.
+- `setPermissionRequestHandler` / `setPermissionCheckHandler` (vía `lib/permissions.js`): se concede **sólo** `media`
+  (audio) y `display-capture`, **sólo** al origen del daemon, y **sólo** si la última prueba de la clave fue buena. La
+  cámara (`media` con `mediaTypes: ['video']`) se deniega siempre; cualquier otro permiso también. Cada concesión
+  vuelve a verificar la clave con un nonce nuevo (el check síncrono de Electron sólo puede mirar el resultado
+  cacheado).
+- Navegación: `will-navigate` y `will-redirect` se cancelan si el destino no es el origen del daemon;
+  `setWindowOpenHandler` deniega todas las ventanas (`window.open`).
+- `getDisplayMedia` no abre selector: `setDisplayMediaRequestHandler` verifica la clave y devuelve la pantalla
+  principal (el audio de la pestaña/pantalla se explica abajo).
 
 ## Contrato del preload
 
@@ -178,6 +208,9 @@ está verificado aquí.
 | Variable | Por defecto | Qué hace |
 | :-- | :-- | :-- |
 | `GS_DOT_PORT` | `4318` | Puerto del daemon al que se conecta o que arranca |
+| `GS_DOT_URL` | — | URL del daemon al que conectarse (equivale a `daemonUrl`); no arranca uno propio |
+| `GS_DOT_TOKEN_FILE` | `<config dir>/token` | Archivo con la clave de acceso (equivale a `tokenFile`) |
+| `GS_DOT_CONFIG_DIR` | `~/.config/gs-dot` | Dónde busca la clave por defecto |
 | `GS_DOT_PYTHON` | `<repo>/.venv/bin/python` | Intérprete con el que se arranca el daemon |
 | `GS_DOT_SELFTEST` | — | `1`: comprueba todo, escribe `/tmp/gs-dot-selftest.json` + `.png` y sale |
 | `GS_DOT_NO_SYSTEM_AUDIO` | — | `1`: no crea la fuente virtual de PipeWire |
@@ -188,14 +221,18 @@ está verificado aquí.
 
 ```sh
 cd desktop
+node --test                          # clave/challenge y política de permisos (sin Electron)
 GS_DOT_SELFTEST=1 npm start          # también: npm run selftest
 ```
 
-Comprueba que el daemon responde `/health`, que el panel cargó la página del daemon (`did-finish-load` con la URL), que
-el atajo global está registrado (`globalShortcut.isRegistered`), que `window.gsDot` existe y que `hide()` cruza el IPC, y
-enumera y prueba los dispositivos de audio (micrófono, `getDisplayMedia` y la fuente del sistema). Escribe
-`/tmp/gs-dot-selftest.json` y una captura del panel en `/tmp/gs-dot-selftest.png` (la ruta exacta se imprime por consola;
-`os.tmpdir()` puede apuntar a un directorio temporal privado), y termina con código 0 si todo está bien.
+Comprueba que el daemon responde `/health`, que la app **verificó la clave** contra él (y que un impostor HTTP que
+responde `/health` **no** pasa el challenge), cuánto cuesta verificar (20 corridas, mínimo/mediana/peor), que el panel
+cargó la página del daemon (`did-finish-load` con la URL), que **la ventana no puede navegar a otro origen** ni abrir
+ventanas, que **la cámara se deniega**, que el atajo global está registrado (`globalShortcut.isRegistered`), que
+`window.gsDot` existe y que `hide()` cruza el IPC, y enumera y prueba los dispositivos de audio (micrófono,
+`getDisplayMedia` y la fuente del sistema). Escribe `/tmp/gs-dot-selftest.json` y una captura del panel en
+`/tmp/gs-dot-selftest.png` (la ruta exacta se imprime por consola; `os.tmpdir()` puede apuntar a un directorio temporal
+privado), y termina con código 0 si todo está bien. La clave nunca aparece en el informe (la URL se guarda sin hash).
 
 > Nota: `pw-loopback` sale inmediatamente si se le cierra la entrada estándar, por eso el shell lo lanza con
 > `stdio: ['pipe', …]`.
@@ -208,4 +245,5 @@ enumera y prueba los dispositivos de audio (micrófono, `getDisplayMedia` y la f
 - Audio del sistema: en Linux sólo a través de la fuente virtual (ver arriba); en Windows con loopback; en macOS sin
   verificar.
 - COOP/COEP, CORS y demás no se tocan: el panel habla con el daemon por su origen normal (`127.0.0.1`).
+- La ventana no puede navegar a otro origen ni abrir ventanas: si algo necesita un enlace externo, usá el navegador.
 - No hay empaquetado (`.deb`, `.AppImage`, instalador): es una app de desarrollo (`npm start`).

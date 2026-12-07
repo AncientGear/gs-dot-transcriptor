@@ -110,6 +110,18 @@ select {
 .meter { block-size: 6px; background: var(--surface-2); border-radius: 999px; overflow: hidden; }
 .meter-fill { block-size: 100%; inline-size: 0%; background: linear-gradient(90deg, var(--accent-2), var(--accent)); transition: inline-size 90ms linear; }
 .status { margin: 0; color: var(--muted); font-size: .9rem; min-block-size: 1.3em; }
+.auth {
+  margin: 0;
+  padding: .6rem .75rem;
+  border: 1px solid var(--bad);
+  border-inline-start-width: 4px;
+  border-radius: 8px;
+  background: color-mix(in oklab, var(--bad) 12%, var(--surface));
+  color: var(--text);
+  font-size: .9rem;
+  line-height: 1.35;
+}
+body.shell .panel .auth { margin: .5rem .6rem; }
 
 /* ---------------------------------------------------------------- captions dialog (non-modal) */
 /* Docked, never floating over the controls: right side on wide screens, bottom on

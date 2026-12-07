@@ -36,10 +36,10 @@ Otros modos del lanzador:
 
 ```sh
 scripts/gs-dot.sh setup    # solo prepara el entorno
-scripts/gs-dot.sh daemon   # solo el daemon; abrí http://127.0.0.1:4318 en el navegador
+scripts/gs-dot.sh daemon   # solo el daemon; abrí la URL que imprime (lleva #token=<clave>)
 ```
 
-En el navegador funciona igual, salvo el atajo global y el panel encima de todo. Ahí, para el audio del sistema, compartí una pestaña con «Compartir audio».
+En el navegador funciona igual, salvo el atajo global y el panel encima de todo. Ahí, para el audio del sistema, compartí una pestaña con «Compartir audio». El daemon pide la **clave de acceso**: abrí `http://127.0.0.1:4318/#token=<clave>` (la clave está en `~/.config/gs-dot/token`) y la UI la guarda sólo para esa pestaña y la borra de la barra de direcciones.
 
 ## Latencia
 
@@ -74,13 +74,41 @@ Lo que se usa día a día (modelo de traducción, fuente, idiomas, dispositivo) 
 | `STREAM_INTERVAL_S` | `0.6` | Cada cuánto audio nuevo se re-transcribe |
 | `MAX_WINDOW_S` | `15` | Ventana máxima antes de forzar la confirmación |
 | `MIN_SILENCE_MS` | `600` | Silencio que cierra una línea |
-| `GS_DOT_CONFIG_DIR` | `~/.config/gs-dot` | Dónde se guardan los ajustes |
+| `GS_DOT_CONFIG_DIR` | `~/.config/gs-dot` | Dónde se guardan los ajustes y la clave de acceso (`token`) |
+| `GS_DOT_ALLOWED_ORIGINS` | — | Orígenes extra que pueden llamar `/api/*` y `/ws` (lista JSON o separada por comas). `http://127.0.0.1:<puerto>` y `http://localhost:<puerto>` valen siempre |
+| `GS_DOT_VPS` | — | `1`: nunca imprime la URL con la clave (servidores, Docker, logs compartidos) |
 
 La app de escritorio tiene su propia configuración (atajo global, posición del panel) en `~/.config/gs-dot-desktop/`. Ver [desktop/README.md](desktop/README.md).
 
 ## Seguridad de la app de escritorio
 
-La página del panel recibe permiso de micrófono y de captura de pantalla. Por eso la app solo confía en el proceso que escucha en el puerto si es el daemon que ella misma arrancó o un daemon de **tu usuario** lanzado desde este repo. Lo verifica en `/proc` al arrancar, al cargar el panel y en cada pedido de permiso. Cualquier otro proceso, incluido el contenedor de Docker, se rechaza. Detalle en [desktop/README.md](desktop/README.md).
+El daemon no confía en quién lo arrancó sino en una **clave de acceso**. En el primer arranque crea 256 bits
+aleatorios (`secrets.token_urlsafe(32)`) en `~/.config/gs-dot/token` —archivo `0600` dentro de un directorio `0700`,
+o bajo `GS_DOT_CONFIG_DIR`— y la reutiliza siempre; dos daemons que comparten carpeta comparten clave. Si el archivo
+es de tu usuario pero tiene permisos más abiertos, se corrige a `0600` (con un aviso); si es de otro usuario o está
+vacío, el daemon se niega a arrancar con un error claro. La clave nunca se escribe en un log: en una terminal
+interactiva el daemon imprime `http://127.0.0.1:4318/#token=<clave>` una vez; en Docker, en un pipe o con
+`GS_DOT_VPS=1` imprime sólo la ruta del archivo.
+
+- **Web:** la UI toma `#token=` de la URL, lo guarda en `sessionStorage` y lo borra con `history.replaceState`; manda
+  `{"type":"hello","token":…}` como primer mensaje del WebSocket y `Authorization: Bearer` en cada `fetch`. Sin clave
+  o con una clave rechazada (cierre `4401`) muestra «falta la clave de acceso», dice dónde encontrarla y no reintenta
+  en bucle.
+- **App de escritorio:** lee la clave del archivo y, **antes de cargar el panel y en cada permiso**, le pide al daemon
+  que demuestre que la tiene: `POST /api/auth/challenge` con un nonce nuevo por vez, y el daemon responde
+  `HMAC-SHA256(clave, nonce)`. Un impostor escuchando en el puerto no puede pasar: reenviar el pedido exige el
+  `Bearer` que no tiene, repetir una respuesta vieja falla porque el nonce es nuevo, e inventarla no coincide. Cuesta
+  ~1 ms por verificación (selftest: 20 corridas, mediana 1,0 ms, peor 4,1 ms). La comprobación del dueño del socket
+  en `/proc` queda como defensa extra cuando el que escucha se ve ahí y es de tu usuario; si no se ve (Docker publica
+  con `docker-proxy`, que corre como root) la autoridad es la clave.
+- **Permisos del panel:** sólo micrófono (audio) y captura de pantalla, sólo en el origen del daemon. La cámara
+  (`getUserMedia({video:true})`) se deniega, la ventana no puede navegar a otro origen (`will-navigate`/`will-redirect`)
+  y no puede abrir ventanas (`window.open` → denegado).
+- **Origen:** `/api/*` y `/ws` aceptan un `Origin` de `127.0.0.1:<puerto>`, `localhost:<puerto>` o de
+  `GS_DOT_ALLOWED_ORIGINS`; cualquier otro recibe 403 (o cierre `4403` en el WebSocket). Los pedidos sin `Origin`
+  (curl, scripts) siguen necesitando la clave.
+
+Detalle en [desktop/README.md](desktop/README.md).
 
 ## Docker (modo servidor, opcional)
 
@@ -88,26 +116,34 @@ Para correrlo en un servidor:
 
 ```sh
 PI_AUTH_FILE=~/.gentle-shell/agent/auth.json docker compose up -d --build
-# http://localhost:4318 en el navegador
+# la clave del contenedor (la crea él, la reutiliza siempre):
+docker compose exec gs-dot cat /home/app/.config/gs-dot/token
+# http://localhost:4318/#token=<clave> en el navegador
 ```
 
 - El contenedor monta tu `auth.json` en solo lectura y lo copia adentro.
 - Usá un proveedor con **API key**: los tokens OAuth rotan en el host y la copia del contenedor queda invalidada (`invalidated oauth token`).
 - `claude-bridge` **no** funciona en Docker: necesita Claude Code y tu login del host. Para eso está el modo host.
 - La imagen usa CPU para Whisper.
-- La app de escritorio no se conecta al contenedor, a propósito.
+- El audio del sistema en Docker no existe: el contenedor no ve tu PipeWire.
+- La app de escritorio puede conectarse a un daemon que no arrancó ella (por ejemplo el del contenedor con el puerto
+  publicado): `daemonUrl` + `tokenFile` en `~/.config/gs-dot-desktop/settings.json`, o `GS_DOT_URL` /
+  `GS_DOT_TOKEN_FILE`. En ese modo nunca levanta un daemon propio y verifica la clave del otro antes de dar micrófono
+  o pantalla.
 
 ## Desarrollo
 
 ```sh
 scripts/gs-dot.sh setup
 .venv/bin/pip install -r backend/requirements-dev.txt
-cd backend && ../.venv/bin/pytest -q       # 67 tests: streaming, sesión, ajustes, API, RPC con un Pi falso
+cd backend && ../.venv/bin/pytest -q       # 96 tests: streaming, sesión, ajustes, API, clave de acceso, RPC con un Pi falso
 
 # prueba E2E: manda un audio al WebSocket a velocidad real y mide la latencia
 ffmpeg -i voz.wav -ac 1 -ar 16000 -f s16le /tmp/voz.pcm
-../.venv/bin/python ../scripts/ws_smoke.py /tmp/voz.pcm --target es --realtime
+../.venv/bin/python ../scripts/ws_smoke.py /tmp/voz.pcm --target es --realtime   # lee la clave del archivo
+../.venv/bin/python ../scripts/ws_smoke.py /tmp/voz.pcm --token <clave>          # o se la pasás
 
+cd ../desktop && node --test               # 24 tests: clave/challenge, política de permisos y settings
 cd ../desktop && GS_DOT_SELFTEST=1 npm start   # autoprueba de la app de escritorio
 ```
 
@@ -120,16 +156,21 @@ cd ../desktop && GS_DOT_SELFTEST=1 npm start   # autoprueba de la app de escrito
 
 ### Protocolo WebSocket (`/ws`)
 
+El primer mensaje del cliente tiene que ser el hello con la clave, dentro de 5 s. Si falta, llega tarde, no es JSON o
+la clave no coincide, el servidor cierra con **4401** y no manda nada (ni el `hello` de estado). Si el `Origin` no está
+permitido, cierra con **4403**.
+
 | Cliente → servidor | |
 | :-- | :-- |
-| binario | PCM16 LE, mono, 16 kHz |
+| `{"type":"hello","token":"<clave>"}` | **obligatorio primero**; habilita el resto del protocolo |
+| binario | PCM16 LE, mono, 16 kHz, sólo después del hello |
 | `{"type":"start","targetLang":"es","sourceLang":"auto"}` | ▶ (se rechaza con `error` `code:"not_ready"` si el modelo está cargando) |
 | `{"type":"pause"}` / `{"type":"resume"}` / `{"type":"stop"}` | ❚❚ / ▶ / ■ |
 | `{"type":"config","targetLang":"en","sourceLang":"es"}` | Cambia de idioma en caliente |
 
 | Servidor → cliente | |
 | :-- | :-- |
-| `hello` | Estado de los motores y modelo actual |
+| `hello` | Estado de los motores y modelo actual; **sólo después de un hello válido** |
 | `state` | `idle`, `listening`, `paused`, `stopping` |
 | `partial` | `{id, text, lang, stable}`: cola viva de la línea en curso (reemplaza, no suma) |
 | `segment` | `{id, text, lang, start, end}`: línea confirmada |
@@ -139,8 +180,15 @@ cd ../desktop && GS_DOT_SELFTEST=1 npm start   # autoprueba de la app de escrito
 
 ### API HTTP
 
+Todas las rutas `/api/*` exigen `Authorization: Bearer <clave>`: sin clave o con una incorrecta responden **401**. Si el
+pedido trae `Origin`, tiene que ser `http://127.0.0.1:<puerto>`, `http://localhost:<puerto>` o uno de
+`GS_DOT_ALLOWED_ORIGINS` (si no, **403**). `/health` queda abierto y no revela nada más que `{"ok":true}`; los archivos
+de la UI también, porque no llevan ningún secreto (la clave llega por `#token=`).
+
 | | |
 | :-- | :-- |
+| `GET /health` | `{"ok":true}`, sin clave |
+| `POST /api/auth/challenge` | `{"nonce":"…"}` → `{"algorithm":"hmac-sha256","hmac":"…"}`: prueba de que el daemon tiene la clave (la usa la app de escritorio) |
 | `GET /api/status` | Estado de los motores, modelo actual y `modelError` |
 | `GET /api/models` | `{current, models:[{provider,id,name,...}]}` |
 | `GET` / `PUT /api/settings` | `{translatorModel}`; un modelo que no está disponible o una clave desconocida devuelven 400 y no se guarda nada |
@@ -151,4 +199,5 @@ cd ../desktop && GS_DOT_SELFTEST=1 npm start   # autoprueba de la app de escrito
 - El selector de modelos lista todo lo que conoce el motor, incluidos proveedores en los que no tenés sesión. Esos fallan al traducir y el error se ve en el panel.
 - Cambiar de modelo mientras se traduce espera a que termine la traducción en curso (hasta `TRANSLATOR_TIMEOUT_S`).
 - El audio del sistema en Linux sigue al dispositivo de salida que estaba por defecto al abrir la app. Si cambiás de salida, reabrí la app.
-- Sin autenticación: pensado para `127.0.0.1`.
+- Sin clave de acceso no hay nada que hacer: la UI lo dice y muestra dónde está el archivo (`~/.config/gs-dot/token`).
+- La clave viaja una vez en la URL (`#token=`): no la pegues en un chat ni la dejes en una captura de la barra de direcciones.

@@ -25,6 +25,7 @@ const ui = {
   settings: $('settings'), settingsClose: $('settings-close'),
   modelCurrent: $('model-current'), modelFilter: $('model-filter'),
   modelList: $('model-list'), settingsError: $('settings-error'),
+  authSetup: $('auth-setup'), authPanel: $('auth-panel'),
 };
 
 const LANG_LABEL = { en: 'EN', es: 'ES' };
@@ -33,6 +34,8 @@ const IS_SHELL = params.get('shell') === 'desktop';
 const PLATFORM = window.gsDot?.platform ?? null;
 const SYSTEM_AUDIO = /gs dot system audio/i;
 const STORAGE = { device: 'gsDot.inputDevice', source: 'gsDot.source' };
+const KEY_FILE = '~/.config/gs-dot/token (o $GS_DOT_CONFIG_DIR/token)';
+const TOKEN_STORAGE = 'gsDot.token';
 
 // ---------------------------------------------------------------- state
 let ws = null;
@@ -48,6 +51,70 @@ let models = null; // last /api/models list
 const rows = new Map(); // segment id -> { src: <li>, dst: <li> }
 let partialRow = null; // { id, src: <li>, dst: <li> } the line being spoken
 
+// ---------------------------------------------------------------- access key (S2)
+// The daemon only talks to clients that hold its key. The browser gets it once
+// in `#token=…`, keeps it in sessionStorage for this tab and wipes it from the
+// address bar so it does not survive in history, screenshots or a copy/paste.
+function takeTokenFromHash() {
+  const raw = location.hash.replace(/^#/, '');
+  if (!raw) return '';
+  const fields = new URLSearchParams(raw);
+  const token = fields.get('token') || '';
+  if (!token) return '';
+  fields.delete('token');
+  const rest = fields.toString();
+  history.replaceState(null, '', `${location.pathname}${location.search}${rest ? `#${rest}` : ''}`);
+  return token;
+}
+
+function storedToken() {
+  try { return sessionStorage.getItem(TOKEN_STORAGE) || ''; } catch { return ''; }
+}
+
+function rememberToken(token) {
+  try {
+    if (token) sessionStorage.setItem(TOKEN_STORAGE, token);
+    else sessionStorage.removeItem(TOKEN_STORAGE);
+  } catch { /* private mode: the key then lives only in memory */ }
+}
+
+let accessToken = takeTokenFromHash() || storedToken();
+rememberToken(accessToken);
+// A key that was refused must not put us in a reconnect loop; the page waits
+// for a new URL with the right key instead.
+let authBlocked = !accessToken;
+
+function apiFetch(path, init = {}) {
+  const headers = new Headers(init.headers || {});
+  if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`);
+  return fetch(path, { ...init, headers });
+}
+
+function authMissingMessage() {
+  return `Falta la clave de acceso. Abre esta página con #token=<clave> en la dirección; la clave está en ${KEY_FILE}.`;
+}
+
+function authInvalidMessage() {
+  return `La clave no coincide. Copia la de ${KEY_FILE} y vuelve a abrir la página con #token=<clave>.`;
+}
+
+function showAuth(title, detail) {
+  const text = detail ? `${title} ${detail}` : title;
+  for (const el of [ui.authSetup, ui.authPanel]) {
+    if (!el) continue;
+    el.textContent = text;
+    el.hidden = false;
+  }
+  say(text);
+  setChip(ui.chipWs, 'error');
+  updateTransport();
+}
+
+function authFailed(title = 'Clave de acceso rechazada.', detail = authInvalidMessage()) {
+  authBlocked = true;
+  showAuth(title, detail);
+}
+
 function recall(key) {
   try { return localStorage.getItem(STORAGE[key]) ?? ''; } catch { return ''; }
 }
@@ -57,18 +124,34 @@ function remember(key, value) {
 
 // ---------------------------------------------------------------- socket
 function connect() {
+  if (authBlocked) return;
   const url = new URL('ws', location.href);
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
   ws = new WebSocket(url);
   ws.binaryType = 'arraybuffer';
   setChip(ui.chipWs, 'starting');
 
-  ws.addEventListener('open', () => setChip(ui.chipWs, 'ready'));
+  ws.addEventListener('open', () => {
+    // The server sends nothing -- not even the status hello -- until it reads
+    // this first message (S2).
+    ws.send(JSON.stringify({ type: 'hello', token: accessToken }));
+  });
   ws.addEventListener('message', (e) => onServer(JSON.parse(e.data)));
-  ws.addEventListener('close', () => {
+  ws.addEventListener('close', (e) => {
     setChip(ui.chipWs, 'error');
     if (capture) teardownCapture();
     setState('idle');
+    if (e.code === 4401) {
+      authFailed();
+      return; // no reconnect loop: the key is wrong or missing
+    }
+    if (e.code === 4403) {
+      authFailed(
+        'Origen no autorizado.',
+        'Abre la página desde 127.0.0.1 o localhost (o añade tu origen en GS_DOT_ALLOWED_ORIGINS).',
+      );
+      return;
+    }
     say('Conexión perdida. Reintentando…');
     setTimeout(connect, 1500);
   });
@@ -81,6 +164,7 @@ function send(msg) {
 function onServer(msg) {
   switch (msg.type) {
     case 'hello':
+      setChip(ui.chipWs, 'ready');
       applyEngines(msg);
       break;
     case 'settings':
@@ -141,8 +225,11 @@ function applyEngines(status) {
 }
 
 async function refreshStatus() {
+  if (authBlocked) return;
   try {
-    const status = await (await fetch('api/status')).json();
+    const res = await apiFetch('api/status');
+    if (res.status === 401) { authFailed(); return; }
+    const status = await res.json();
     applyEngines(status);
   } catch { /* the socket handler reports connectivity */ }
 }
@@ -336,7 +423,7 @@ function setState(next) {
 function updateTransport() {
   const busy = state === 'listening' || state === 'stopping';
   const idle = state === 'idle';
-  ui.play.disabled = busy || !sttReady;
+  ui.play.disabled = busy || !sttReady || authBlocked;
   ui.play.querySelector('.label').textContent = state === 'paused' ? 'Continuar' : 'Escuchar';
   ui.play.title = sttReady ? '' : 'Cargando el modelo de transcripción…';
   ui.pause.disabled = state !== 'listening';
@@ -479,8 +566,10 @@ function renderModels() {
 }
 
 async function refreshModels() {
+  if (authBlocked) return;
   try {
-    const res = await fetch('api/models');
+    const res = await apiFetch('api/models');
+    if (res.status === 401) { authFailed(); throw new Error('clave de acceso requerida'); }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || data.detail || `HTTP ${res.status}`);
     models = Array.isArray(data.models) ? data.models : [];
@@ -496,8 +585,10 @@ async function refreshModels() {
 }
 
 async function refreshSavedSettings() {
+  if (authBlocked) return;
   try {
-    const res = await fetch('api/settings');
+    const res = await apiFetch('api/settings');
+    if (res.status === 401) { authFailed(); throw new Error('clave de acceso requerida'); }
     const data = await res.json();
     translatorModel = data.translatorModel ?? null;
     updateModelLabel();
@@ -534,11 +625,12 @@ async function applyModel(value) {
   clearSettingsError();
   ui.modelList.classList.add('busy');
   try {
-    const res = await fetch('api/settings', {
+    const res = await apiFetch('api/settings', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ translatorModel: value }),
     });
+    if (res.status === 401) { authFailed(); throw new Error('clave de acceso requerida'); }
     const body = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(body.error || body.detail || `HTTP ${res.status}`);
     translatorModel = body.translatorModel ?? null;
@@ -763,6 +855,10 @@ syncLangs();
 updateModelLabel();
 setState('idle');
 updateTransport();
-connect();
-refreshDevices({ unlock: IS_SHELL });
-refreshStatus();
+if (authBlocked) {
+  authFailed('Falta la clave de acceso.', authMissingMessage());
+} else {
+  connect();
+  refreshDevices({ unlock: IS_SHELL });
+  refreshStatus();
+}

@@ -1,0 +1,95 @@
+'use strict';
+
+// Permission policy (S2 / R1-002): only the daemon origin gets audio, never the
+// camera, and never anything that is not microphone or screen capture.
+
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+
+const { mediaTypes, permissionDecision, sameOrigin } = require('../lib/permissions');
+
+const BASE = 'http://127.0.0.1:4318';
+const DAEMON = `${BASE}/?shell=desktop`;
+const FOREIGN = 'https://evil.example/';
+
+test('sameOrigin only matches the exact daemon origin', () => {
+  assert.equal(sameOrigin(DAEMON, BASE), true);
+  assert.equal(sameOrigin(FOREIGN, BASE), false);
+  assert.equal(sameOrigin('http://127.0.0.1:4319/', BASE), false);
+  assert.equal(sameOrigin('not a url', BASE), false);
+});
+
+test('mediaTypes reads the requested kinds from Electron details', () => {
+  assert.deepEqual(mediaTypes({ mediaTypes: ['audio'] }), ['audio']);
+  assert.deepEqual(mediaTypes({ mediaTypes: ['audio', 'video'] }), ['audio', 'video']);
+  assert.deepEqual(mediaTypes({}), []);
+  assert.deepEqual(mediaTypes(null), []);
+  assert.deepEqual(mediaTypes({ mediaTypes: 'audio' }), []);
+});
+
+test('microphone from the verified daemon is allowed', () => {
+  const decision = permissionDecision({
+    permission: 'media',
+    details: { mediaTypes: ['audio'], requestingUrl: DAEMON },
+    trusted: true,
+    baseUrl: BASE,
+  });
+  assert.equal(decision.allowed, true, decision.reason);
+});
+
+test('screen capture from the verified daemon is allowed', () => {
+  const decision = permissionDecision({
+    permission: 'display-capture',
+    details: { requestingUrl: DAEMON },
+    trusted: true,
+    baseUrl: BASE,
+  });
+  assert.equal(decision.allowed, true, decision.reason);
+});
+
+test('the camera is denied even from the daemon', () => {
+  for (const mediaTypes of [['video'], ['audio', 'video']]) {
+    const decision = permissionDecision({
+      permission: 'media',
+      details: { mediaTypes, requestingUrl: DAEMON },
+      trusted: true,
+      baseUrl: BASE,
+    });
+    assert.equal(decision.allowed, false, `${mediaTypes} should be denied`);
+    assert.match(decision.reason, /cámara/);
+  }
+});
+
+test('any other permission is denied', () => {
+  for (const permission of ['geolocation', 'notifications', 'clipboard-read', 'midi']) {
+    const decision = permissionDecision({
+      permission,
+      details: { requestingUrl: DAEMON },
+      trusted: true,
+      baseUrl: BASE,
+    });
+    assert.equal(decision.allowed, false, permission);
+  }
+});
+
+test('a page from another origin gets nothing, even for audio', () => {
+  const decision = permissionDecision({
+    permission: 'media',
+    details: { mediaTypes: ['audio'], requestingUrl: FOREIGN },
+    trusted: true,
+    baseUrl: BASE,
+  });
+  assert.equal(decision.allowed, false);
+  assert.match(decision.reason, /origen/);
+});
+
+test('an unverified daemon gets nothing', () => {
+  const decision = permissionDecision({
+    permission: 'media',
+    details: { mediaTypes: ['audio'], requestingUrl: DAEMON },
+    trusted: false,
+    baseUrl: BASE,
+  });
+  assert.equal(decision.allowed, false);
+  assert.match(decision.reason, /verificar|verificado/);
+});

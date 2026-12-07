@@ -28,6 +28,9 @@ function writeJson(file, value) {
 /**
  * Read settings.json, creating it with defaults on first run.
  * The file is hand-edited; there is no settings UI for it.
+ *
+ * `daemonUrl` and `tokenFile` are optional (S2): they let the shell attach to a
+ * daemon it does not run itself, for example one published from Docker.
  */
 function loadSettings(userDataDir) {
   const file = path.join(userDataDir, 'settings.json');
@@ -36,7 +39,8 @@ function loadSettings(userDataDir) {
   if (missing) writeJson(file, { shortcut: DEFAULT_SHORTCUT });
   const shortcut =
     raw && typeof raw.shortcut === 'string' && raw.shortcut.trim() ? raw.shortcut.trim() : DEFAULT_SHORTCUT;
-  return { file, shortcut };
+  const text = (value) => (typeof value === 'string' && value.trim() ? value.trim() : null);
+  return { file, shortcut, daemonUrl: text(raw && raw.daemonUrl), tokenFile: text(raw && raw.tokenFile) };
 }
 
 function loadWindowState(userDataDir) {

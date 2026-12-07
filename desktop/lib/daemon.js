@@ -1,12 +1,13 @@
 'use strict';
 
 // Host daemon lifecycle: attach to a daemon that is already listening on the
-// configured port, or spawn `<repo>/.venv/bin/python -m app.main` ourselves and
-// wait until /health answers. We only ever kill a daemon we spawned.
+// configured port (or at a configured URL, e.g. published from Docker), or spawn
+// `<repo>/.venv/bin/python -m app.main` ourselves and wait until /health answers.
+// We only ever kill a daemon we spawned.
 //
-// The page served on that port gets microphone/screen permissions, so before
-// using it we verify who owns the listening socket (Linux): our own child, or
-// an already-running gs-dot daemon of this user started from this repo.
+// The port is trusted for microphone/screen only after the daemon proves it
+// holds the access key (lib/auth.js); the /proc owner check stays as an extra
+// local-only defence when the listener is visible there.
 
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
@@ -14,6 +15,7 @@ const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
 const { listenerPid, describe, isRepoDaemon, startingDaemonPids } = require('./listener');
+const { verifyDaemon } = require('./auth');
 
 const HEALTH_TIMEOUT_MS = 60_000;
 const HEALTH_POLL_MS = 500;
@@ -47,17 +49,28 @@ async function probeHealth(baseUrl, timeoutMs = PROBE_TIMEOUT_MS) {
 
 class Daemon {
   /**
-   * @param {{ repoRoot: string, port: number, userDataDir: string }} options
+   * @param {{ repoRoot: string, port: number, userDataDir: string,
+   *           baseUrl?: string, allowSpawn?: boolean }} options
+   *
+   * `baseUrl` is for a daemon we do not own (for example one published from a
+   * Docker container); with it the shell never spawns a daemon of its own,
+   * because the key it reads would be that other daemon's.
    */
-  constructor({ repoRoot, port, userDataDir }) {
+  constructor({ repoRoot, port, userDataDir, baseUrl, allowSpawn = true }) {
     this.repoRoot = repoRoot;
-    this.port = port;
     this.userDataDir = userDataDir;
-    this.baseUrl = `http://127.0.0.1:${port}`;
+    this.baseUrl = baseUrl || `http://127.0.0.1:${port}`;
+    const parsed = new URL(this.baseUrl);
+    this.port = Number(parsed.port || 80);
+    this.loopback = ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(parsed.hostname);
+    this.allowSpawn = allowSpawn && !baseUrl;
     this.logFile = path.join(userDataDir, 'logs', 'daemon.log');
     this.child = null;
     this.mode = null; // 'attached' | 'spawned'
     this.exit = null; // { code, signal } once a spawned daemon exits
+    this.trusted = false; // proof of key possession, refreshed by verifyKey()
+    this.lastVerify = null;
+    this.localDefence = null;
     this._logStream = null;
     this._stopping = false;
   }
@@ -72,62 +85,104 @@ class Daemon {
   }
 
   async start() {
+    if (!this.allowSpawn) {
+      // A configured daemon (possibly another machine/container): attach only.
+      if (!(await probeHealth(this.baseUrl))) {
+        throw new Error(
+          `No hay un daemon de GS Dot en ${this.baseUrl}/health.\n` +
+            'Arrancalo (o revisa GS_DOT_URL / daemonUrl en settings.json) y volve a abrir la app.',
+        );
+      }
+      this.mode = 'attached';
+      this.localDefence = this._localDefence();
+      return this;
+    }
     const starting = process.platform === 'linux'
       && startingDaemonPids(fs.realpathSync(this.backendDir), this.port).length > 0;
     if (starting || (await portInUse(this.port))) {
       // Our daemon may still be starting (bound or not): wait for it, never spawn a second one.
       await this._waitForHealth();
-      this._verifyListener(null);
       this.mode = 'attached';
+      this.localDefence = this._localDefence();
       return this;
     }
     this._spawn();
     this.mode = 'spawned'; // before waiting: a startup timeout must still stop the child
     await this._waitForHealth();
-    this._verifyListener(this.child.pid);
+    this.localDefence = this._localDefence();
     return this;
   }
 
   /**
-   * Re-check, right now, that the port still belongs to the daemon we verified
-   * (it could have exited and been replaced). Used before loading the page and
-   * before every permission grant. Never cached: a stale "yes" is a window for
-   * another process to inherit the permissions.
+   * Prove the port belongs to a daemon that holds our key (S2). The result of
+   * the last proof is what the synchronous permission checks consult; every
+   * real grant calls this again with a fresh nonce.
+   */
+  async verifyKey(token) {
+    const proof = await verifyDaemon({ baseUrl: this.baseUrl, token });
+    this.localDefence = this._localDefence();
+    this.trusted = proof.ok && this.localDefence.ok !== false;
+    this.lastVerify = { ...proof, local: this.localDefence };
+    if (process.env.GS_DOT_DEBUG) {
+      this._log(`verify: ok=${this.trusted} ms=${proof.ms.toFixed(2)} local=${JSON.stringify(this.localDefence)}`);
+    }
+    return this.lastVerify;
+  }
+
+  /**
+   * Cached answer: the last key proof plus the local /proc check. Used by the
+   * synchronous permission handlers; never the only gate for a grant.
    */
   isTrusted() {
     if (this.mode === null) return false;
-    try {
-      this._verifyListener(this.mode === 'spawned' ? this.child.pid : null);
-      return true;
-    } catch {
-      return false;
-    }
+    return this.trusted === true;
   }
 
-  /** Refuse to use the port unless its listener is the expected gs-dot daemon. */
-  _verifyListener(expectedPid) {
+  /**
+   * Extra, local-only defence: when the listener is visible in /proc and belongs
+   * to our user, it must be this repo's daemon (or our own child). When it is
+   * not visible (another user, or docker-proxy running as root) the key proof is
+   * the authority; `ok: null` means "cannot say".
+   */
+  _localDefence() {
+    const expectedPid = this.mode === 'spawned' && this.child ? this.child.pid : null;
+    if (!this.loopback) {
+      return { ok: null, detail: `${this.baseUrl} no es loopback: sólo la clave decide` };
+    }
     if (process.platform !== 'linux') {
-      if (expectedPid !== null) return; // our own child answered; no /proc to check further
-      throw new Error(
-        `Ya hay algo escuchando en ${this.baseUrl} y en esta plataforma no puedo verificar que sea ` +
-          'el daemon de GS Dot. Ciérralo o usa otro GS_DOT_PORT.',
-      );
+      return expectedPid !== null
+        ? { ok: true, detail: `hijo pid ${expectedPid}` }
+        : { ok: null, detail: 'sin /proc en esta plataforma' };
     }
-    const pid = listenerPid(this.port);
-    let ok;
+    let pid;
+    try {
+      pid = listenerPid(this.port);
+    } catch (err) {
+      return { ok: null, detail: `no pude leer /proc: ${err.message}` };
+    }
+    if (pid === null) return { ok: null, detail: 'el que escucha no se ve en /proc' };
     if (expectedPid !== null) {
-      ok = pid === expectedPid;
-    } else {
-      const info = pid ? describe(pid) : null;
-      ok = isRepoDaemon(info, fs.realpathSync(this.backendDir));
+      return pid === expectedPid
+        ? { ok: true, detail: `pid ${pid} es el hijo de la app` }
+        : { ok: false, detail: `pid ${pid} no es el hijo de la app (${expectedPid})` };
     }
-    if (!ok) {
-      throw new Error(
-        `El proceso que escucha en ${this.baseUrl} no es el daemon de GS Dot de este repo ` +
-          `(pid ${pid ?? 'desconocido'}). No le doy acceso al micrófono ni a la pantalla.\n` +
-          'Ciérralo (por ejemplo `docker compose down`) o usa otro GS_DOT_PORT.',
-      );
+    let info = null;
+    try {
+      info = describe(pid);
+    } catch {
+      info = null;
     }
+    if (!info) return { ok: null, detail: `pid ${pid} no es inspeccionable (otro usuario o docker-proxy)` };
+    if (info.uid !== process.getuid()) return { ok: null, detail: `pid ${pid} es del uid ${info.uid}` };
+    let repo = false;
+    try {
+      repo = isRepoDaemon(info, fs.realpathSync(this.backendDir));
+    } catch {
+      repo = false;
+    }
+    return repo
+      ? { ok: true, detail: `pid ${pid} es un daemon de este repo y de este usuario` }
+      : { ok: false, detail: `pid ${pid} es otro proceso de este usuario` };
   }
 
   _spawn() {

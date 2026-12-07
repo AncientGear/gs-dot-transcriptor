@@ -3,6 +3,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from app import auth
 from app.main import create_app
 from app.store import SettingsStore
 from app.translate.base import TranslationError
@@ -84,13 +85,29 @@ def store_path(tmp_path):
 
 
 @pytest.fixture
-def client(engines, store_path):
-    app = create_app(engines_factory=lambda store: engines, store=SettingsStore(store_path))
+def token_path(tmp_path):
+    return tmp_path / "token"
+
+
+@pytest.fixture
+def token(token_path):
+    return auth.load_or_create_key(token_path)
+
+
+@pytest.fixture
+def client(engines, store_path, token_path, token):
+    app = create_app(
+        engines_factory=lambda store: engines,
+        store=SettingsStore(store_path),
+        token_path=token_path,
+    )
     with TestClient(app) as client:
+        # Every /api/* call needs the key (S2); the WS needs the hello below.
+        client.headers["Authorization"] = f"Bearer {token}"
         yield client
 
 
-def test_engines_get_the_saved_store_before_they_start(tmp_path):
+def test_engines_get_the_saved_store_before_they_start(tmp_path, token_path):
     seen = []
 
     def factory(store):
@@ -99,7 +116,7 @@ def test_engines_get_the_saved_store_before_they_start(tmp_path):
 
     store = SettingsStore(tmp_path / "settings.json")
     store.update({"translatorModel": "fake/beta"})
-    with TestClient(create_app(engines_factory=factory, store=store)):
+    with TestClient(create_app(engines_factory=factory, store=store, token_path=token_path)):
         pass
     assert seen == [store]
 
@@ -166,8 +183,9 @@ def test_put_null_returns_to_the_engine_default(client, engines):
     assert engines.translator.set_calls[-1] == "default"
 
 
-def test_hello_carries_the_current_model_and_settings_changes_are_broadcast(client):
+def test_hello_carries_the_current_model_and_settings_changes_are_broadcast(client, token):
     with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "hello", "token": token})
         hello = ws.receive_json()
         assert hello["type"] == "hello"
         assert hello["translator"]["model"]["id"] == "alpha"
