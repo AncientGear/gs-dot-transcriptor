@@ -150,12 +150,12 @@ async function probeNavigation(win, baseUrl) {
   };
 }
 
-/** A plain HTTP server squatting the port must not pass the challenge. */
+/** A plain HTTP server squatting the port must not pass the key proof. */
 async function probeImpostor(token) {
   const server = http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     if (req.url === '/health') res.end(JSON.stringify({ ok: true }));
-    else res.end(JSON.stringify({ algorithm: 'hmac-sha256', hmac: '0'.repeat(64) }));
+    else res.end(JSON.stringify({ algorithm: 'hmac-sha256', proof: '0'.repeat(64) }));
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${server.address().port}`;

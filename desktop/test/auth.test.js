@@ -1,10 +1,12 @@
 'use strict';
 
-// Key-file reading and the challenge that proves the daemon holds the key
-// (S2): the shell only grants microphone/screen to a daemon that answers a
-// fresh nonce with HMAC-SHA256(key, nonce).
+// Key-file reading and the server proof (S2, L5): the shell only grants
+// microphone/screen to a daemon that first proves it holds the key with
+// HMAC-SHA256(key, "gs-dot/server-proof/v1:" + fresh nonce). The key itself is
+// never sent to the server: an impostor must not see even one byte of it.
 
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
@@ -12,18 +14,23 @@ const path = require('node:path');
 const { test } = require('node:test');
 
 const {
-  challengeHmac,
   defaultConfigDir,
   defaultTokenFile,
   freshNonce,
+  proofHmac,
+  PROOF_PATH,
+  PROOF_PREFIX,
   readToken,
   verifyDaemon,
 } = require('../lib/auth');
 
 const KEY = 'clave-de-prueba';
 const NONCE = 'nonce-123';
-// HMAC-SHA256("clave-de-prueba", "nonce-123")
-const EXPECTED = '518f636420b3cad1512ae9d21047f7f37a864c6a077f27b7450f32999139ab81';
+
+/** Independent reference implementation of the server proof. */
+function referenceProof(key, nonce) {
+  return crypto.createHmac('sha256', key).update(`${PROOF_PREFIX}${nonce}`).digest('hex');
+}
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-dot-auth-'));
@@ -53,10 +60,16 @@ async function serve(t, handler) {
   return { url: `http://127.0.0.1:${server.address().port}`, seen };
 }
 
-test('challengeHmac is HMAC-SHA256 over the nonce, keyed with the token string', () => {
-  assert.equal(challengeHmac(KEY, NONCE), EXPECTED);
-  assert.notEqual(challengeHmac(KEY, `${NONCE}-otro`), EXPECTED);
-  assert.notEqual(challengeHmac(`${KEY}-otra`, NONCE), EXPECTED);
+test('proofHmac is HMAC-SHA256 over the domain-separated nonce', () => {
+  const expected = referenceProof(KEY, NONCE);
+  assert.equal(proofHmac(KEY, NONCE), expected);
+  assert.notEqual(proofHmac(KEY, `${NONCE}-otro`), expected);
+  assert.notEqual(proofHmac(`${KEY}-otra`, NONCE), expected);
+  // Domain separation: this answer is no plain HMAC over the nonce.
+  const plain = crypto.createHmac('sha256', KEY).update(NONCE).digest('hex');
+  assert.notEqual(expected, plain);
+  assert.equal(PROOF_PREFIX, 'gs-dot/server-proof/v1:');
+  assert.equal(PROOF_PATH, '/auth/proof');
 });
 
 test('readToken trims the key file and reports the path when it cannot read it', (t) => {
@@ -87,25 +100,29 @@ test('defaultTokenFile follows the daemon config dir', (t) => {
 test('freshNonce is a new 32-byte random hex string each time', () => {
   const first = freshNonce();
   assert.match(first, /^[0-9a-f]{64}$/);
+  assert.equal(Buffer.from(first, 'hex').length, 32);
   assert.notEqual(freshNonce(), first);
 });
 
-test('a daemon that holds the key passes the challenge', async (t) => {
-  const server = await serve(t, (req, body) => ({ json: { hmac: challengeHmac(KEY, body.nonce) } }));
+test('a daemon that holds the key passes, and never sees the key itself', async (t) => {
+  const server = await serve(t, (req, body) => ({ json: { proof: proofHmac(KEY, body.nonce) } }));
 
   const result = await verifyDaemon({ baseUrl: server.url, token: KEY });
 
   assert.equal(result.ok, true, result.reason);
   assert.equal(server.seen.length, 1);
   assert.equal(server.seen[0].method, 'POST');
-  assert.equal(server.seen[0].url, '/api/auth/challenge');
-  assert.equal(server.seen[0].headers.authorization, `Bearer ${KEY}`);
+  assert.equal(server.seen[0].url, PROOF_PATH);
+  assert.equal(server.seen[0].headers.authorization, undefined);
+  assert.deepEqual(Object.keys(server.seen[0].body), ['nonce']);
   assert.equal(server.seen[0].body.nonce, result.nonce);
+  assert.equal(Buffer.from(result.nonce, 'hex').length, 32);
+  assert.equal(JSON.stringify(server.seen).includes(KEY), false);
   assert.equal(typeof result.ms, 'number');
 });
 
 test('each verification uses a fresh nonce, so a captured answer cannot be replayed', async (t) => {
-  const server = await serve(t, (req, body) => ({ json: { hmac: challengeHmac(KEY, body.nonce) } }));
+  const server = await serve(t, (req, body) => ({ json: { proof: proofHmac(KEY, body.nonce) } }));
 
   const first = await verifyDaemon({ baseUrl: server.url, token: KEY });
   const second = await verifyDaemon({ baseUrl: server.url, token: KEY });
@@ -117,11 +134,52 @@ test('each verification uses a fresh nonce, so a captured answer cannot be repla
     server.seen.map((entry) => entry.body.nonce),
     [first.nonce, second.nonce],
   );
+  assert.equal(
+    server.seen.some((entry) => entry.headers.authorization !== undefined),
+    false,
+  );
 });
 
-test('an impostor that answers the challenge without the key is rejected', async (t) => {
+test('a key-harvesting impostor that answers a plain HMAC gets nothing and sees no key', async (t) => {
+  let captured = null;
+  const server = await serve(t, (req, body) => {
+    captured = req.headers.authorization || null;
+    const stolen = captured ? captured.replace(/^Bearer\s+/i, '') : KEY;
+    return { json: { proof: crypto.createHmac('sha256', stolen).update(body.nonce).digest('hex') } };
+  });
+
+  const result = await verifyDaemon({ baseUrl: server.url, token: KEY });
+
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /no coincide/);
+  assert.equal(captured, null, `the shell leaked ${captured} to an unverified server`);
+  assert.equal(server.seen.some((entry) => entry.headers.authorization !== undefined), false);
+  assert.equal(JSON.stringify(server.seen).includes(KEY), false);
+});
+
+test('a key-harvesting impostor that knows the domain prefix still cannot answer', async (t) => {
+  let captured = null;
+  const server = await serve(t, (req, body) => {
+    captured = req.headers.authorization || null;
+    const stolen = captured ? captured.replace(/^Bearer\s+/i, '') : 'clave-inventada';
+    const answer = crypto
+      .createHmac('sha256', stolen)
+      .update(`${PROOF_PREFIX}${body.nonce}`)
+      .digest('hex');
+    return { json: { algorithm: 'hmac-sha256', proof: answer } };
+  });
+
+  const result = await verifyDaemon({ baseUrl: server.url, token: KEY });
+
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /no coincide/);
+  assert.equal(captured, null, `the shell leaked ${captured} to an unverified server`);
+  assert.equal(server.seen.some((entry) => entry.headers.authorization !== undefined), false);
+});
+
+test('an impostor that answers with another key is rejected', async (t) => {
   const server = await serve(t, (req, body) => ({
-    json: { algorithm: 'hmac-sha256', hmac: challengeHmac('otra-clave', body.nonce) },
+    json: { algorithm: 'hmac-sha256', proof: proofHmac('otra-clave', body.nonce) },
   }));
 
   const result = await verifyDaemon({ baseUrl: server.url, token: KEY });
@@ -131,8 +189,8 @@ test('an impostor that answers the challenge without the key is rejected', async
 });
 
 test('an impostor that merely echoes or invents an answer is rejected', async (t) => {
-  const echo = await serve(t, (req, body) => ({ json: { hmac: body.nonce } }));
-  const invented = await serve(t, () => ({ json: { hmac: 'a'.repeat(64) } }));
+  const echo = await serve(t, (req, body) => ({ json: { proof: body.nonce } }));
+  const invented = await serve(t, () => ({ json: { proof: 'a'.repeat(64) } }));
 
   assert.equal((await verifyDaemon({ baseUrl: echo.url, token: KEY })).ok, false);
   assert.equal((await verifyDaemon({ baseUrl: invented.url, token: KEY })).ok, false);
@@ -147,17 +205,17 @@ test('a plain HTTP impostor on the port is rejected (health alone is not proof)'
   assert.match(result.reason, /no coincide/);
 });
 
-test('a daemon that refuses the challenge (401) is rejected', async (t) => {
-  const server = await serve(t, () => ({ status: 401, json: { error: 'missing or invalid access key' } }));
+test('a daemon that refuses the proof (403) is rejected', async (t) => {
+  const server = await serve(t, () => ({ status: 403, json: { error: 'origin not allowed' } }));
 
   const result = await verifyDaemon({ baseUrl: server.url, token: KEY });
 
   assert.equal(result.ok, false);
-  assert.match(result.reason, /401/);
+  assert.match(result.reason, /403/);
 });
 
 test('verifying without a key never touches the network', async (t) => {
-  const server = await serve(t, () => ({ json: { hmac: EXPECTED } }));
+  const server = await serve(t, () => ({ json: { proof: referenceProof(KEY, NONCE) } }));
 
   const result = await verifyDaemon({ baseUrl: server.url, token: '' });
 
@@ -168,5 +226,5 @@ test('verifying without a key never touches the network', async (t) => {
 test('an unreachable daemon is rejected instead of throwing', async () => {
   const result = await verifyDaemon({ baseUrl: 'http://127.0.0.1:9', token: KEY, timeoutMs: 500 });
   assert.equal(result.ok, false);
-  assert.match(result.reason, /challenge/);
+  assert.match(result.reason, /proof/);
 });

@@ -27,6 +27,14 @@ test('mediaTypes reads the requested kinds from Electron details', () => {
   assert.deepEqual(mediaTypes({ mediaTypes: 'audio' }), []);
 });
 
+test('mediaTypes also reads the singular mediaType Electron passes to the check handler', () => {
+  assert.deepEqual(mediaTypes({ mediaType: 'video' }), ['video']);
+  assert.deepEqual(mediaTypes({ mediaType: 'audio' }), ['audio']);
+  assert.deepEqual(mediaTypes({ mediaType: 'unknown' }), ['unknown']);
+  assert.deepEqual(mediaTypes({ mediaType: 'Video' }), ['video']);
+  assert.deepEqual(mediaTypes({ mediaType: 'video', mediaTypes: ['audio'] }), ['audio', 'video']);
+});
+
 test('microphone from the verified daemon is allowed', () => {
   const decision = permissionDecision({
     permission: 'media',
@@ -58,6 +66,27 @@ test('the camera is denied even from the daemon', () => {
     assert.equal(decision.allowed, false, `${mediaTypes} should be denied`);
     assert.match(decision.reason, /cámara/);
   }
+});
+
+test('the camera is denied when Electron reports only the singular mediaType', () => {
+  const decision = permissionDecision({
+    permission: 'media',
+    details: { mediaType: 'video', requestingUrl: DAEMON },
+    trusted: true,
+    baseUrl: BASE,
+  });
+  assert.equal(decision.allowed, false);
+  assert.match(decision.reason, /cámara/);
+});
+
+test('an unknown media type keeps the audio-only semantics', () => {
+  const decision = permissionDecision({
+    permission: 'media',
+    details: { mediaType: 'unknown', requestingUrl: DAEMON },
+    trusted: true,
+    baseUrl: BASE,
+  });
+  assert.equal(decision.allowed, true, decision.reason);
 });
 
 test('any other permission is denied', () => {

@@ -25,6 +25,13 @@ function writeJson(file, value) {
   }
 }
 
+/** A daemon base URL without trailing slashes, so `/?shell=desktop` never doubles. */
+function normalizeDaemonUrl(value) {
+  const text = (typeof value === 'string' ? value : '').trim();
+  const trimmed = text.replace(/\/+$/, '');
+  return trimmed || null;
+}
+
 /**
  * Read settings.json, creating it with defaults on first run.
  * The file is hand-edited; there is no settings UI for it.
@@ -40,7 +47,12 @@ function loadSettings(userDataDir) {
   const shortcut =
     raw && typeof raw.shortcut === 'string' && raw.shortcut.trim() ? raw.shortcut.trim() : DEFAULT_SHORTCUT;
   const text = (value) => (typeof value === 'string' && value.trim() ? value.trim() : null);
-  return { file, shortcut, daemonUrl: text(raw && raw.daemonUrl), tokenFile: text(raw && raw.tokenFile) };
+  return {
+    file,
+    shortcut,
+    daemonUrl: normalizeDaemonUrl(raw && raw.daemonUrl),
+    tokenFile: text(raw && raw.tokenFile),
+  };
 }
 
 function loadWindowState(userDataDir) {
@@ -56,4 +68,4 @@ function saveWindowState(userDataDir, bounds) {
   writeJson(path.join(userDataDir, 'window-state.json'), bounds);
 }
 
-module.exports = { DEFAULT_SHORTCUT, loadSettings, loadWindowState, saveWindowState };
+module.exports = { DEFAULT_SHORTCUT, loadSettings, loadWindowState, normalizeDaemonUrl, saveWindowState };

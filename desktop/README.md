@@ -13,13 +13,13 @@ desktop/
 ├── main.js             proceso principal: ventana, tray, atajo, permisos, IPC
 ├── preload.js          contrato window.gsDot (contextBridge)
 ├── lib/daemon.js       attach o spawn del daemon + /health + prueba de la clave
-├── lib/auth.js         clave de acceso: leer el archivo y verificar el challenge
+├── lib/auth.js         clave de acceso: leer el archivo y pedir la prueba HMAC al servidor
 ├── lib/permissions.js  qué permiso se concede y a quién (sólo audio, sólo el daemon)
 ├── lib/system-audio.js fuente virtual de audio del sistema (PipeWire)
 ├── lib/store.js        settings.json y window-state.json
 ├── lib/icon.js         icono del tray (PNG embebido, sin red)
 ├── lib/selftest.js     `GS_DOT_SELFTEST=1`: comprueba todo y escribe un informe
-└── test/               node --test: clave/challenge y política de permisos
+└── test/               node --test: clave/prueba HMAC y política de permisos
 ```
 
 ## Requisitos
@@ -66,7 +66,8 @@ No hay UI para esto: se edita `settings.json` en la carpeta de datos de la app
 - `shortcut`: cualquier acelerador de Electron vale (`Super+Shift+D`, `Control+Alt+T`, …). Se aplica al arrancar. Si el
   atajo está ocupado por otra aplicación, la app intenta el valor por defecto y, si tampoco, avisa por consola y deja
   sólo la bandeja. El archivo se crea con el valor por defecto la primera vez.
-- `daemonUrl` (o `GS_DOT_URL`): a qué daemon conectarse. Sin él se usa `http://127.0.0.1:${GS_DOT_PORT:-4318}`.
+- `daemonUrl` (o `GS_DOT_URL`): a qué daemon conectarse. Sin él se usa `http://127.0.0.1:${GS_DOT_PORT:-4318}`. Las
+  barras finales se recortan, así el panel carga `<daemonUrl>/?shell=desktop` y nunca `//?shell=desktop`.
 - `tokenFile` (o `GS_DOT_TOKEN_FILE`): dónde está la clave de acceso. Sin él se usa
   `<GS_DOT_CONFIG_DIR o $XDG_CONFIG_HOME/gs-dot>/token`, que es la del daemon del host.
 
@@ -84,16 +85,25 @@ Al arrancar, la app:
 3. Espera a `/health` hasta **60 s**. Si el proceso muere (código o señal) o no responde, muestra un diálogo con el
    error y la ruta del log, y sale.
 4. **Verifica que el daemon tiene la clave de acceso** (`lib/auth.js`), antes de cargar la página y otra vez en cada
-   pedido de permiso. La app lee la clave del archivo (arriba) y manda `POST /api/auth/challenge` con un nonce nuevo
-   de 32 bytes; el daemon responde `HMAC-SHA256(clave, nonce)` y la app lo compara con su propio cálculo en tiempo
-   constante. El nonce nuevo en cada intento impide repetir una respuesta capturada, y el pedido exige `Bearer`, así
-   que un impostor en el puerto ni siquiera puede reenviarlo al daemon real. Costo medido: ~1 ms (selftest: 20
-   corridas, mediana 1,0 ms, peor 4,1 ms).
+   pedido de permiso. La app lee la clave del archivo (arriba), pero **no se la manda a nadie hasta que el servidor le
+   demuestre tenerla**: manda `POST /auth/proof` con un nonce nuevo de 32 bytes y **sin `Authorization` ni ningún
+   material de la clave**; el daemon responde `HMAC-SHA256(clave, "gs-dot/server-proof/v1:" + nonce)` y la app lo
+   compara con su propio cálculo en tiempo constante. El prefijo de dominio impide que esa respuesta sirva como
+   credencial de cliente; el nonce nuevo impide repetir una respuesta capturada; y como la clave nunca viaja antes de
+   la prueba, un impostor en el puerto no puede robarla. Costo medido: ~1 ms (selftest: 20 corridas, mediana 1,0 ms,
+   peor 4,1 ms).
 5. Como defensa **extra** local (no obligatoria), en Linux mira el dueño del socket en `/proc`: si el proceso que
    escucha es de tu usuario y no es un daemon de este repo, lo rechaza; si no se puede ver (otro usuario, o
-   `docker-proxy` de root en Docker) decide la clave.
-6. El panel se carga como `<daemonUrl>/?shell=desktop#token=<clave>`: la UI guarda la clave en `sessionStorage` y la
-   borra de la barra de direcciones. La ventana no puede navegar a otro origen ni abrir ventanas.
+   `docker-proxy` de root en Docker) **se permite** y decide la prueba criptográfica de la clave; para un `daemonUrl`
+   que no es loopback, `/proc` no puede decir nada y también decide la prueba. Sólo un `ok: false` de `/proc` (un
+   proceso visible de tu usuario que no es este daemon) bloquea.
+6. El panel se carga como `<daemonUrl>/?shell=desktop#token=<clave>` **sólo después de una prueba exitosa**: la UI
+   guarda la clave en `sessionStorage` y la borra de la barra de direcciones. La ventana no puede navegar a otro origen
+   ni abrir ventanas.
+
+Riesgo residual documentado: si `daemonUrl` apunta a un intermediario que reenvía la prueba a un daemon real y sus
+respuestas de vuelta, la app no puede distinguirlo de ese daemon (el relay no ve la clave, pero puede hablar con el
+daemon en tu nombre). Usá una URL local o la de tu propio contenedor, no un proxy de terceros.
 7. **Sólo mata el daemon que arrancó él** (también si se cierra mientras arranca), en `before-quit`: `SIGTERM`, y
    `SIGKILL` si sigue vivo 5 s después. Un daemon que ya estaba corriendo (por ejemplo
    `cd backend && ../.venv/bin/python -m app.main`) sigue vivo.
@@ -115,18 +125,21 @@ Dónde vive todo lo de la app:
 
 La clave de acceso la crea el daemon y vive en **`~/.config/gs-dot/token`** (archivo `0600`, directorio `0700`; o bajo
 `GS_DOT_CONFIG_DIR`). La app de escritorio la lee de ahí; el navegador la recibe por `#token=` en la URL. Nunca se
-escribe en los logs: el daemon sólo imprime la URL con la clave cuando la salida es una terminal y no está en Docker
-(`GS_DOT_VPS=1` lo desactiva).
+escribe en los logs: el daemon imprime la URL con la clave **por stdout con `print`** sólo cuando stdout es una
+terminal y no está en Docker (`GS_DOT_VPS=1` lo desactiva); el logging, en cualquier nivel, sólo lleva la ruta del
+archivo.
 
 ## Permisos y seguridad
 
 - `nodeIntegration: false`, `contextIsolation: true`, `sandbox: true` en el renderer.
-- La autoridad es la **prueba de la clave** (challenge/HMAC, arriba), no el dueño del socket.
+- La autoridad es la **prueba de la clave** (HMAC con prefijo de dominio en `/auth/proof`, arriba), no el dueño del
+  socket.
 - `setPermissionRequestHandler` / `setPermissionCheckHandler` (vía `lib/permissions.js`): se concede **sólo** `media`
   (audio) y `display-capture`, **sólo** al origen del daemon, y **sólo** si la última prueba de la clave fue buena. La
-  cámara (`media` con `mediaTypes: ['video']`) se deniega siempre; cualquier otro permiso también. Cada concesión
-  vuelve a verificar la clave con un nonce nuevo (el check síncrono de Electron sólo puede mirar el resultado
-  cacheado).
+  cámara se deniega siempre: el pedido trae `mediaTypes: ['video']` y la verificación síncrona trae el singular
+  `mediaType: 'video'` (ambos se miran); un `mediaType: 'unknown'` conserva la semántica de sólo audio. Cualquier otro
+  permiso también se deniega. Cada concesión vuelve a verificar la clave con un nonce nuevo (el check síncrono de
+  Electron sólo puede mirar el resultado cacheado).
 - Navegación: `will-navigate` y `will-redirect` se cancelan si el destino no es el origen del daemon;
   `setWindowOpenHandler` deniega todas las ventanas (`window.open`).
 - `getDisplayMedia` no abre selector: `setDisplayMediaRequestHandler` verifica la clave y devuelve la pantalla
@@ -221,12 +234,12 @@ está verificado aquí.
 
 ```sh
 cd desktop
-node --test                          # clave/challenge y política de permisos (sin Electron)
+node --test                          # clave/prueba HMAC y política de permisos (sin Electron)
 GS_DOT_SELFTEST=1 npm start          # también: npm run selftest
 ```
 
 Comprueba que el daemon responde `/health`, que la app **verificó la clave** contra él (y que un impostor HTTP que
-responde `/health` **no** pasa el challenge), cuánto cuesta verificar (20 corridas, mínimo/mediana/peor), que el panel
+responde `/health` **no** pasa la prueba HMAC), cuánto cuesta verificar (20 corridas, mínimo/mediana/peor), que el panel
 cargó la página del daemon (`did-finish-load` con la URL), que **la ventana no puede navegar a otro origen** ni abrir
 ventanas, que **la cámara se deniega**, que el atajo global está registrado (`globalShortcut.isRegistered`), que
 `window.gsDot` existe y que `hide()` cruza el IPC, y enumera y prueba los dispositivos de audio (micrófono,

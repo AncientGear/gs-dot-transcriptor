@@ -44,14 +44,31 @@ test('daemonUrl and tokenFile are read, trimmed and optional', (t) => {
   const dir = tempDir(t);
   const file = path.join(dir, 'settings.json');
 
-  fs.writeFileSync(file, JSON.stringify({ daemonUrl: ' http://127.0.0.1:4318/ ', tokenFile: '/tmp/token ' }));
+  fs.writeFileSync(file, JSON.stringify({ daemonUrl: ' http://127.0.0.1:4318 ', tokenFile: '/tmp/token ' }));
   const settings = loadSettings(dir);
-  assert.equal(settings.daemonUrl, 'http://127.0.0.1:4318/');
+  assert.equal(settings.daemonUrl, 'http://127.0.0.1:4318');
   assert.equal(settings.tokenFile, '/tmp/token');
 
   fs.writeFileSync(file, JSON.stringify({ daemonUrl: 42, tokenFile: null }));
   assert.equal(loadSettings(dir).daemonUrl, null);
   assert.equal(loadSettings(dir).tokenFile, null);
+});
+
+test('daemonUrl loses its trailing slashes so the panel URL has no double slash', (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'settings.json');
+
+  for (const [raw, expected] of [
+    ['http://127.0.0.1:4318/', 'http://127.0.0.1:4318'],
+    ['http://127.0.0.1:4318///', 'http://127.0.0.1:4318'],
+    ['https://dot.example/gs/', 'https://dot.example/gs'],
+    ['http://127.0.0.1:4318', 'http://127.0.0.1:4318'],
+  ]) {
+    fs.writeFileSync(file, JSON.stringify({ daemonUrl: raw }));
+    const settings = loadSettings(dir);
+    assert.equal(settings.daemonUrl, expected, raw);
+    assert.equal(`${settings.daemonUrl}/?shell=desktop`.includes('//?'), false, raw);
+  }
 });
 
 test('window state still round-trips and ignores broken values', (t) => {

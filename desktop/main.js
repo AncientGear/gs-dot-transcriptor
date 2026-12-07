@@ -18,7 +18,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const { Daemon } = require('./lib/daemon');
-const { DEFAULT_SHORTCUT, loadSettings, loadWindowState, saveWindowState } = require('./lib/store');
+const { DEFAULT_SHORTCUT, loadSettings, loadWindowState, normalizeDaemonUrl, saveWindowState } = require('./lib/store');
 const { defaultTokenFile, expandHome, readToken, sameOrigin } = require('./lib/auth');
 const { permissionDecision } = require('./lib/permissions');
 const { createTrayIcon } = require('./lib/icon');
@@ -105,8 +105,9 @@ async function bootstrap() {
   const userDataDir = app.getPath('userData');
   settings = loadSettings(userDataDir);
   // A configured daemon (env or settings.json) is attached to, never replaced:
-  // it may be a container whose key file we read elsewhere (S2/S4).
-  const configuredUrl = (process.env.GS_DOT_URL || '').trim() || settings.daemonUrl || '';
+  // it may be a container whose key file we read elsewhere (S2/S4). Trailing
+  // slashes are stripped so the panel URL never becomes `//?shell=desktop`.
+  const configuredUrl = normalizeDaemonUrl(process.env.GS_DOT_URL) || settings.daemonUrl || '';
   tokenFile = expandHome(
     (process.env.GS_DOT_TOKEN_FILE || '').trim() || settings.tokenFile || defaultTokenFile(),
     os.homedir(),

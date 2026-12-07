@@ -59,7 +59,9 @@ class Daemon {
   constructor({ repoRoot, port, userDataDir, baseUrl, allowSpawn = true }) {
     this.repoRoot = repoRoot;
     this.userDataDir = userDataDir;
-    this.baseUrl = baseUrl || `http://127.0.0.1:${port}`;
+    // No trailing slash: the panel URL appends `/?shell=desktop`.
+    const rawBase = (baseUrl || `http://127.0.0.1:${port}`).trim();
+    this.baseUrl = rawBase.replace(/\/+$/, '') || `http://127.0.0.1:${port}`;
     const parsed = new URL(this.baseUrl);
     this.port = Number(parsed.port || 80);
     this.loopback = ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(parsed.hostname);
@@ -140,9 +142,14 @@ class Daemon {
 
   /**
    * Extra, local-only defence: when the listener is visible in /proc and belongs
-   * to our user, it must be this repo's daemon (or our own child). When it is
-   * not visible (another user, or docker-proxy running as root) the key proof is
-   * the authority; `ok: null` means "cannot say".
+   * to our user, it must be this repo's daemon (or our own child).
+   *
+   * A loopback listener that /proc cannot attribute (`ok: null`: another user, or
+   * Docker's `docker-proxy` running as root) is deliberately allowed: the
+   * authority is the cryptographic proof in lib/auth.js (the server proves it
+   * holds the key before the shell sends it anything), not socket ownership. The
+   * same goes for a non-loopback configured URL, where /proc cannot say anything
+   * at all. Only a positive `ok: false` from /proc blocks trust.
    */
   _localDefence() {
     const expectedPid = this.mode === 'spawned' && this.child ? this.child.pid : null;

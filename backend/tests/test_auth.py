@@ -1,4 +1,4 @@
-"""Access key (S2): key file, HTTP/WS authentication, Origin allowlist, challenge."""
+"""Access key (S2): key file, HTTP/WS authentication, Origin allowlist, server proof."""
 
 import hashlib
 import hmac
@@ -6,6 +6,7 @@ import logging
 import os
 import stat
 import sys
+import threading
 
 import pytest
 from fastapi.testclient import TestClient
@@ -145,6 +146,94 @@ def test_wrong_directory_permissions_are_fixed(tmp_path):
     assert stat.S_IMODE(directory.stat().st_mode) == 0o700
 
 
+def test_an_existing_config_dir_is_re_tightened_to_0700(tmp_path):
+    directory = tmp_path / "cfg"
+    directory.mkdir()
+    path = directory / "token"
+    path.write_text("abc123\n", encoding="ascii")
+    os.chmod(path, 0o600)
+    os.chmod(directory, 0o755)  # a config dir from an older/looser install
+
+    assert auth.load_or_create_key(path) == "abc123"
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+
+
+def test_a_config_dir_owned_by_somebody_else_is_refused(tmp_path, monkeypatch):
+    real_uid = os.getuid()
+    directory = tmp_path / "cfg"
+    directory.mkdir(mode=0o700)
+    path = directory / "token"
+    path.write_text("abc123\n", encoding="ascii")
+    os.chmod(path, 0o600)
+    monkeypatch.setattr(auth.os, "getuid", lambda: real_uid + 1)
+
+    with pytest.raises(auth.AccessKeyError, match="directory .* belongs to uid"):
+        auth.load_or_create_key(path)
+
+
+def test_concurrent_first_start_share_one_complete_key(tmp_path):
+    path = tmp_path / "cfg" / "token"
+    results: list[str] = []
+    errors: list[BaseException] = []
+    barrier = threading.Barrier(8)
+
+    def start() -> None:
+        try:
+            barrier.wait(timeout=5)
+            results.append(auth.load_or_create_key(path))
+        except BaseException as exc:  # noqa: BLE001 - reported below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=start) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    assert len(results) == 8
+    assert all(result == results[0] and result for result in results)
+    assert path.read_text().strip() == results[0]
+    # The temp file used for the atomic create must not stay behind.
+    assert sorted(item.name for item in path.parent.iterdir()) == ["token"]
+
+
+def test_concurrent_first_start_never_reads_a_half_written_key(tmp_path, monkeypatch):
+    path = tmp_path / "cfg" / "token"
+    real_fdopen = os.fdopen
+    writing = threading.Event()
+    release = threading.Event()
+
+    def slow_fdopen(fd, *args, **kwargs):
+        writing.set()
+        release.wait(timeout=5)  # a slow writer keeps its file incomplete for a while
+        return real_fdopen(fd, *args, **kwargs)
+
+    monkeypatch.setattr(auth.os, "fdopen", slow_fdopen)
+    timer = threading.Timer(0.2, release.set)
+    results: dict[str, str] = {}
+
+    def start() -> None:
+        results["first"] = auth.load_or_create_key(path)
+
+    thread = threading.Thread(target=start)
+    thread.start()
+    assert writing.wait(timeout=5)
+    timer.start()
+    try:
+        # While the first starter is still writing, a second one must not see a
+        # half-written key file: it either waits or reads the winner's whole key.
+        second = auth.load_or_create_key(path)
+    finally:
+        release.set()
+        timer.cancel()
+        thread.join()
+
+    assert second
+    assert second == results["first"]
+    assert path.read_text().strip() == second
+
+
 def test_empty_key_file_is_refused_with_a_clear_error(tmp_path):
     path = tmp_path / "token"
     path.write_text("\n", encoding="ascii")
@@ -154,39 +243,48 @@ def test_empty_key_file_is_refused_with_a_clear_error(tmp_path):
         auth.load_or_create_key(path)
 
 
-def test_startup_logs_the_key_file_path_and_never_the_key(token_path, engines, caplog):
+def test_startup_logs_only_the_key_file_path_never_the_key(token_path, engines, caplog):
     key = auth.load_or_create_key(token_path)
     app = create_app(engines_factory=lambda saved: engines, token_path=token_path, port=PORT)
 
-    with caplog.at_level(logging.INFO), TestClient(app):
+    with caplog.at_level(logging.DEBUG), TestClient(app):
         pass
 
     text = "\n".join(record.getMessage() for record in caplog.records)
     assert key not in text
+    assert key not in caplog.text
+    for record in caplog.records:  # including the raw arguments, not just the message
+        assert key not in repr(record.args)
     assert str(token_path) in text
 
 
 class FakeTty:
+    def __init__(self):
+        self.text = ""
+
     def isatty(self):
         return True
 
     def write(self, text):
-        pass
+        self.text += text
 
     def flush(self):
         pass
 
 
-def test_startup_prints_the_ui_url_with_the_key_only_on_a_tty(monkeypatch, caplog):
+def test_startup_prints_the_key_url_to_a_tty_but_never_to_the_log(monkeypatch, caplog):
     monkeypatch.delenv("GS_DOT_VPS", raising=False)
     monkeypatch.setattr(auth, "_in_container", lambda: False)
-    monkeypatch.setattr(sys, "stdout", FakeTty())
+    stdout = FakeTty()
+    monkeypatch.setattr(sys, "stdout", stdout)
 
-    with caplog.at_level(logging.INFO):
+    with caplog.at_level(logging.DEBUG):
         auth.log_startup_hint("s3cret", "/tmp/token", host="127.0.0.1", port=4318)
 
+    assert "http://127.0.0.1:4318/#token=s3cret" in stdout.text
     text = "\n".join(record.getMessage() for record in caplog.records)
-    assert "http://127.0.0.1:4318/#token=s3cret" in text
+    assert "s3cret" not in text
+    assert "/tmp/token" in text
 
 
 def test_startup_never_prints_the_key_when_not_a_tty(monkeypatch, caplog):
@@ -343,30 +441,65 @@ def test_ws_accepts_the_daemon_origin_with_the_key(client, token):
             assert ws.receive_json()["type"] == "hello"
 
 
-# ---------------------------------------------------------------- challenge
+# ---------------------------------------------------------------- server proof (L5)
 
 
-def test_challenge_answers_with_the_hmac_of_the_nonce(client, token):
+def proof(key, nonce):
+    message = f"{auth.PROOF_PREFIX}{nonce}".encode("utf-8")
+    return hmac.new(key.encode("utf-8"), message, hashlib.sha256).hexdigest()
+
+
+def test_proof_answers_the_domain_separated_hmac_without_any_key(client, token):
     nonce = "0123456789abcdef0123456789abcdef"
-    res = client.post("/api/auth/challenge", json={"nonce": nonce}, headers=bearer(token))
-    expected = hmac.new(token.encode("utf-8"), nonce.encode("utf-8"), hashlib.sha256).hexdigest()
+
+    res = client.post("/auth/proof", json={"nonce": nonce})
+
+    expected = proof(token, nonce)
     assert res.status_code == 200
-    assert res.json() == {"algorithm": "hmac-sha256", "hmac": expected}
+    assert res.json() == {"algorithm": "hmac-sha256", "proof": expected}
+    # Domain separated: the answer can never be replayed as a client credential.
+    assert expected != hmac.new(token.encode("utf-8"), nonce.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
-def test_challenge_answer_changes_with_the_nonce(client, token):
-    first = client.post("/api/auth/challenge", json={"nonce": "a" * 32}, headers=bearer(token)).json()
-    second = client.post("/api/auth/challenge", json={"nonce": "b" * 32}, headers=bearer(token)).json()
-    assert first["hmac"] != second["hmac"]
+def test_proof_changes_with_the_nonce(client, token):
+    first = client.post("/auth/proof", json={"nonce": "a" * 32}).json()
+    second = client.post("/auth/proof", json={"nonce": "b" * 32}).json()
+    assert first["proof"] != second["proof"]
+    assert first["proof"] == proof(token, "a" * 32)
 
 
-def test_challenge_needs_the_key(client):
-    assert client.post("/api/auth/challenge", json={"nonce": "a" * 32}).status_code == 401
-    assert client.post(
-        "/api/auth/challenge", json={"nonce": "a" * 32}, headers=bearer("wrong")
-    ).status_code == 401
+def test_proof_needs_no_bearer_and_still_applies_the_origin_allowlist(client, token):
+    body = {"nonce": "a" * 32}
+    assert client.post("/auth/proof", json=body, headers={"Origin": LOCAL}).status_code == 200
+    assert client.post("/auth/proof", json=body, headers={"Origin": LOCALHOST}).status_code == 200
+    assert client.post("/auth/proof", json=body, headers={"Origin": "http://[::1]:4318"}).status_code == 200
+    assert client.post("/auth/proof", json=body, headers={"Origin": "http://evil.example"}).status_code == 403
+    # A stray Authorization header is irrelevant: the endpoint is unauthenticated.
+    assert client.post("/auth/proof", json=body, headers=bearer(token)).status_code == 200
 
 
-def test_challenge_rejects_a_bad_nonce(client, token):
-    for body in ({"nonce": 5}, {"nonce": ""}, {"nonce": "a" * 600}, {}):
-        assert client.post("/api/auth/challenge", json=body, headers=bearer(token)).status_code == 400
+def test_proof_accepts_a_nonce_of_16_to_512_characters(client):
+    assert client.post("/auth/proof", json={"nonce": "a" * 16}).status_code == 200
+    assert client.post("/auth/proof", json={"nonce": "a" * 512}).status_code == 200
+
+
+def test_proof_rejects_a_bad_nonce(client, token):
+    for body in ({"nonce": 5}, {"nonce": ""}, {"nonce": "a" * 15}, {"nonce": "a" * 513}, {}, []):
+        assert client.post("/auth/proof", json=body).status_code == 400, body
+    assert client.post("/auth/proof", content=b"not json").status_code == 400
+
+
+def test_the_authenticated_challenge_endpoint_is_gone(client, token):
+    res = client.post("/api/auth/challenge", json={"nonce": "a" * 32}, headers=bearer(token))
+    # No route any more: the static-mount fallback answers 404/405 for that path.
+    assert res.status_code in (404, 405)
+    assert "hmac" not in res.text
+    assert "proof" not in res.text
+
+
+def test_default_origins_include_ipv6_loopback():
+    assert auth.default_origins(4318) == {
+        "http://127.0.0.1:4318",
+        "http://localhost:4318",
+        "http://[::1]:4318",
+    }

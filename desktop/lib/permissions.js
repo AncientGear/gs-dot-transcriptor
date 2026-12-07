@@ -6,6 +6,10 @@
 // screen -- but only when (a) the daemon proved it holds the access key, (b) the
 // request comes from the daemon's origin, and (c) what is asked for is audio:
 // the camera ('video') is never granted, and no other permission is either.
+//
+// Electron passes the requested kinds as `details.mediaTypes` (array) to the
+// request handler and as `details.mediaType` (singular, 'audio' | 'video' |
+// 'unknown') to the synchronous check handler, so both are read here (F3).
 
 const MEDIA_PERMISSIONS = new Set(['media', 'display-capture']);
 
@@ -17,10 +21,20 @@ function sameOrigin(rawUrl, baseUrl) {
   }
 }
 
-/** The media kinds Electron reports for a `media` request (always an array). */
+/**
+ * The media kinds Electron reports, from either `mediaTypes` (array) or the
+ * singular `mediaType` of the permission check handler.
+ */
 function mediaTypes(details) {
-  const types = details && details.mediaTypes;
-  return Array.isArray(types) ? types.map((type) => String(type).toLowerCase()) : [];
+  if (!details) return [];
+  const types = [];
+  if (Array.isArray(details.mediaTypes)) {
+    types.push(...details.mediaTypes.map((type) => String(type).toLowerCase()));
+  }
+  if (typeof details.mediaType === 'string' && details.mediaType.trim()) {
+    types.push(details.mediaType.trim().toLowerCase());
+  }
+  return types;
 }
 
 function requestsCamera(details) {

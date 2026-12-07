@@ -165,21 +165,30 @@ def create_app(
     async def health() -> dict:
         return {"ok": True}
 
-    @app.post("/api/auth/challenge")
-    async def challenge(request: Request) -> JSONResponse:
-        """Prove we hold the key: HMAC-SHA256(key, client nonce) (desktop shell, S2)."""
+    @app.post(auth.PROOF_PATH)
+    async def proof(request: Request) -> JSONResponse:
+        """Prove we hold the key before any client sends it (S2, L5).
+
+        Unauthenticated and outside ``/api/*``; the Origin allowlist still
+        applies when the caller sends an ``Origin`` header.
+        """
+        if not auth.origin_allowed(request.headers.get("origin"), app.state.allowed_origins):
+            return JSONResponse(status_code=403, content={"error": "origin not allowed"})
         try:
             body = await request.json()
         except Exception:
             return JSONResponse(status_code=400, content={"error": "invalid JSON body"})
         nonce = body.get("nonce") if isinstance(body, dict) else None
-        if not isinstance(nonce, str) or not 1 <= len(nonce) <= auth.NONCE_MAX_CHARS:
+        if not isinstance(nonce, str) or not auth.NONCE_MIN_CHARS <= len(nonce) <= auth.NONCE_MAX_CHARS:
             return JSONResponse(
                 status_code=400,
-                content={"error": f"nonce must be a string of 1 to {auth.NONCE_MAX_CHARS} characters"},
+                content={
+                    "error": "nonce must be a string of "
+                    f"{auth.NONCE_MIN_CHARS} to {auth.NONCE_MAX_CHARS} characters"
+                },
             )
         return JSONResponse(
-            {"algorithm": "hmac-sha256", "hmac": auth.challenge_response(app.state.access_key, nonce)}
+            {"algorithm": "hmac-sha256", "proof": auth.proof_response(app.state.access_key, nonce)}
         )
 
     @app.get("/api/status")

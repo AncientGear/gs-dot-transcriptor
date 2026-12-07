@@ -75,7 +75,7 @@ Lo que se usa día a día (modelo de traducción, fuente, idiomas, dispositivo) 
 | `MAX_WINDOW_S` | `15` | Ventana máxima antes de forzar la confirmación |
 | `MIN_SILENCE_MS` | `600` | Silencio que cierra una línea |
 | `GS_DOT_CONFIG_DIR` | `~/.config/gs-dot` | Dónde se guardan los ajustes y la clave de acceso (`token`) |
-| `GS_DOT_ALLOWED_ORIGINS` | — | Orígenes extra que pueden llamar `/api/*` y `/ws` (lista JSON o separada por comas). `http://127.0.0.1:<puerto>` y `http://localhost:<puerto>` valen siempre |
+| `GS_DOT_ALLOWED_ORIGINS` | — | Orígenes extra que pueden llamar `/api/*` y `/ws` (lista JSON o separada por comas). `http://127.0.0.1:<puerto>`, `http://localhost:<puerto>` y `http://[::1]:<puerto>` valen siempre |
 | `GS_DOT_VPS` | — | `1`: nunca imprime la URL con la clave (servidores, Docker, logs compartidos) |
 
 La app de escritorio tiene su propia configuración (atajo global, posición del panel) en `~/.config/gs-dot-desktop/`. Ver [desktop/README.md](desktop/README.md).
@@ -83,30 +83,39 @@ La app de escritorio tiene su propia configuración (atajo global, posición del
 ## Seguridad de la app de escritorio
 
 El daemon no confía en quién lo arrancó sino en una **clave de acceso**. En el primer arranque crea 256 bits
-aleatorios (`secrets.token_urlsafe(32)`) en `~/.config/gs-dot/token` —archivo `0600` dentro de un directorio `0700`,
-o bajo `GS_DOT_CONFIG_DIR`— y la reutiliza siempre; dos daemons que comparten carpeta comparten clave. Si el archivo
-es de tu usuario pero tiene permisos más abiertos, se corrige a `0600` (con un aviso); si es de otro usuario o está
-vacío, el daemon se niega a arrancar con un error claro. La clave nunca se escribe en un log: en una terminal
-interactiva el daemon imprime `http://127.0.0.1:4318/#token=<clave>` una vez; en Docker, en un pipe o con
-`GS_DOT_VPS=1` imprime sólo la ruta del archivo.
+aletorios (`secrets.token_urlsafe(32)`) en `~/.config/gs-dot/token` —archivo `0600` dentro de un directorio `0700`,
+o bajo `GS_DOT_CONFIG_DIR`— y la reutiliza siempre; dos daemons que comparten carpeta comparten clave. La creación es
+atómica (se escribe la clave completa en un archivo temporal privado y recién entonces se enlaza como `token`), así que
+dos arranques simultáneos nunca leen una clave a medio escribir: uno gana y el otro lee la suya completa. Si el archivo
+es de tu usuario pero tiene permisos más abiertos, se corrige a `0600` (con un aviso); si el directorio es tuyo pero
+está abierto, se vuelve a `0700`; si el archivo o el directorio son de otro usuario, o el archivo está vacío, el daemon
+se niega a arrancar con un error claro. La clave nunca se escribe en un log: en una terminal interactiva el daemon
+imprime `http://127.0.0.1:4318/#token=<clave>` una vez **por stdout con `print`** (no por logging); en Docker, en un
+pipe o con `GS_DOT_VPS=1` imprime sólo la ruta del archivo, y el logging en cualquier nivel sólo lleva la ruta.
 
 - **Web:** la UI toma `#token=` de la URL, lo guarda en `sessionStorage` y lo borra con `history.replaceState`; manda
   `{"type":"hello","token":…}` como primer mensaje del WebSocket y `Authorization: Bearer` en cada `fetch`. Sin clave
   o con una clave rechazada (cierre `4401`) muestra «falta la clave de acceso», dice dónde encontrarla y no reintenta
   en bucle.
-- **App de escritorio:** lee la clave del archivo y, **antes de cargar el panel y en cada permiso**, le pide al daemon
-  que demuestre que la tiene: `POST /api/auth/challenge` con un nonce nuevo por vez, y el daemon responde
-  `HMAC-SHA256(clave, nonce)`. Un impostor escuchando en el puerto no puede pasar: reenviar el pedido exige el
-  `Bearer` que no tiene, repetir una respuesta vieja falla porque el nonce es nuevo, e inventarla no coincide. Cuesta
-  ~1 ms por verificación (selftest: 20 corridas, mediana 1,0 ms, peor 4,1 ms). La comprobación del dueño del socket
-  en `/proc` queda como defensa extra cuando el que escucha se ve ahí y es de tu usuario; si no se ve (Docker publica
-  con `docker-proxy`, que corre como root) la autoridad es la clave.
+- **App de escritorio:** lee la clave del archivo, pero **no se la manda a nadie hasta que el servidor demuestre
+  tenerla**. Primero pide `POST /auth/proof` (sin `Authorization`, sin ningún material de la clave) con un nonce nuevo
+  de 32 bytes, y el daemon responde `HMAC-SHA256(clave, "gs-dot/server-proof/v1:" + nonce)`. La app calcula lo mismo y
+  compara en tiempo constante; sólo después de eso carga el panel con `#token=`. Un impostor escuchando en el puerto no
+  ve la clave ni puede pasar: no la tiene, repetir una respuesta vieja falla porque el nonce es nuevo, e inventarla no
+  coincide. El prefijo de dominio hace que esa respuesta jamás sirva como credencial de cliente. Cuesta ~1 ms por
+  verificación (selftest: 20 corridas, mediana 1,0 ms, peor 4,1 ms). La comprobación del dueño del socket en `/proc`
+  queda como defensa extra cuando el que escucha se ve ahí y es de tu usuario; si no se ve (Docker publica con
+  `docker-proxy`, que corre como root) se permite y la autoridad es la prueba criptográfica de la clave.
+- **Riesgo residual (relay):** si el `daemonUrl` configurado apunta a un intermediario que reenvía la prueba a un daemon
+  real y devuelve sus respuestas, la app no puede distinguirlo de ese daemon. Usá una URL local o la del contenedor
+  propio, no un proxy de terceros; el relay sigue sin ver la clave, pero puede hablar con el daemon en tu nombre.
 - **Permisos del panel:** sólo micrófono (audio) y captura de pantalla, sólo en el origen del daemon. La cámara
-  (`getUserMedia({video:true})`) se deniega, la ventana no puede navegar a otro origen (`will-navigate`/`will-redirect`)
-  y no puede abrir ventanas (`window.open` → denegado).
-- **Origen:** `/api/*` y `/ws` aceptan un `Origin` de `127.0.0.1:<puerto>`, `localhost:<puerto>` o de
-  `GS_DOT_ALLOWED_ORIGINS`; cualquier otro recibe 403 (o cierre `4403` en el WebSocket). Los pedidos sin `Origin`
-  (curl, scripts) siguen necesitando la clave.
+  (`getUserMedia({video:true})`) se deniega tanto si Electron la reporta como `mediaTypes:['video']` (pedido) como
+  `mediaType:'video'` (verificación); un tipo `unknown` conserva la semántica de sólo audio. La ventana no puede navegar
+  a otro origen (`will-navigate`/`will-redirect`) y no puede abrir ventanas (`window.open` → denegado).
+- **Origen:** `/api/*`, `/ws` y `/auth/proof` aceptan un `Origin` de `127.0.0.1:<puerto>`, `localhost:<puerto>`,
+  `[::1]:<puerto>` o de `GS_DOT_ALLOWED_ORIGINS`; cualquier otro recibe 403 (o cierre `4403` en el WebSocket). Los
+  pedidos sin `Origin` (curl, scripts) siguen necesitando la clave salvo en `/auth/proof`.
 
 Detalle en [desktop/README.md](desktop/README.md).
 
@@ -136,14 +145,14 @@ docker compose exec gs-dot cat /home/app/.config/gs-dot/token
 ```sh
 scripts/gs-dot.sh setup
 .venv/bin/pip install -r backend/requirements-dev.txt
-cd backend && ../.venv/bin/pytest -q       # 96 tests: streaming, sesión, ajustes, API, clave de acceso, RPC con un Pi falso
+cd backend && ../.venv/bin/pytest -q       # 103 tests: streaming, sesión, ajustes, API, clave de acceso, RPC con un Pi falso
 
 # prueba E2E: manda un audio al WebSocket a velocidad real y mide la latencia
 ffmpeg -i voz.wav -ac 1 -ar 16000 -f s16le /tmp/voz.pcm
 ../.venv/bin/python ../scripts/ws_smoke.py /tmp/voz.pcm --target es --realtime   # lee la clave del archivo
 ../.venv/bin/python ../scripts/ws_smoke.py /tmp/voz.pcm --token <clave>          # o se la pasás
 
-cd ../desktop && node --test               # 24 tests: clave/challenge, política de permisos y settings
+cd ../desktop && node --test               # 30 tests: clave/prueba HMAC, política de permisos y settings
 cd ../desktop && GS_DOT_SELFTEST=1 npm start   # autoprueba de la app de escritorio
 ```
 
@@ -181,14 +190,15 @@ permitido, cierra con **4403**.
 ### API HTTP
 
 Todas las rutas `/api/*` exigen `Authorization: Bearer <clave>`: sin clave o con una incorrecta responden **401**. Si el
-pedido trae `Origin`, tiene que ser `http://127.0.0.1:<puerto>`, `http://localhost:<puerto>` o uno de
-`GS_DOT_ALLOWED_ORIGINS` (si no, **403**). `/health` queda abierto y no revela nada más que `{"ok":true}`; los archivos
-de la UI también, porque no llevan ningún secreto (la clave llega por `#token=`).
+pedido trae `Origin`, tiene que ser `http://127.0.0.1:<puerto>`, `http://localhost:<puerto>`, `http://[::1]:<puerto>` o
+uno de `GS_DOT_ALLOWED_ORIGINS` (si no, **403**). `/health` queda abierto y no revela nada más que `{"ok":true}`; los
+archivos de la UI también, porque no llevan ningún secreto (la clave llega por `#token=`). `/auth/proof` queda fuera de
+`/api/*`: es la única ruta sin clave, porque su trabajo es justamente que el servidor demuestre tenerla.
 
 | | |
 | :-- | :-- |
 | `GET /health` | `{"ok":true}`, sin clave |
-| `POST /api/auth/challenge` | `{"nonce":"…"}` → `{"algorithm":"hmac-sha256","hmac":"…"}`: prueba de que el daemon tiene la clave (la usa la app de escritorio) |
+| `POST /auth/proof` | `{"nonce":"…"}` (16 a 512 caracteres) → `{"algorithm":"hmac-sha256","proof":"…"}`, donde `proof` es `HMAC-SHA256(clave, "gs-dot/server-proof/v1:" + nonce)`; sin clave y con la misma lista de orígenes. Lo usa la app de escritorio antes de mandar la clave |
 | `GET /api/status` | Estado de los motores, modelo actual y `modelError` |
 | `GET /api/models` | `{current, models:[{provider,id,name,...}]}` |
 | `GET` / `PUT /api/settings` | `{translatorModel}`; un modelo que no está disponible o una clave desconocida devuelven 400 y no se guarda nada |
