@@ -192,3 +192,16 @@ def test_hello_carries_the_current_model_and_settings_changes_are_broadcast(clie
 
         assert client.put("/api/settings", json={"translatorModel": "fake/beta"}).status_code == 200
         assert ws.receive_json() == {"type": "settings", "translatorModel": "fake/beta"}
+
+
+def test_a_message_whose_type_is_not_a_string_does_not_close_the_socket(client, token):
+    """R3-003: a list/object/number as `type` is a bad message, not a dropped client."""
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "hello", "token": token})
+        assert ws.receive_json()["type"] == "hello"
+        for bad in (["auth_list"], {"nested": "object"}, 7):
+            ws.send_json({"type": bad})
+            message = ws.receive_json()
+            assert message["type"] == "error", bad
+        ws.send_json({"type": "ping"})  # the socket is still usable
+        assert ws.receive_json() == {"type": "pong"}

@@ -141,8 +141,12 @@ ofrece **Iniciar sesión** (OAuth, con enlace de autorización o código de disp
 - **Home del motor:** por defecto el dot usa **tu** home de Gentle Shell (`gentle-shell --version --json` dice cuál es,
   o `PI_CODING_AGENT_DIR`), y la pestaña avisa que lo que cambies ahí también cambia en tu terminal — sigue siendo
   válido y es lo que mantiene `claude-bridge` funcionando. Con `GS_DOT_ENGINE_HOME=<dir>` el motor arranca con un home
-  propio (`gentle-shell --home <dir>` / `pi --agent-dir <dir>`) y las cuentas del dot viven en
-  `<dir>/auth.json`, separadas de las tuyas: eso es lo que usa el modo Docker, donde se firma **dentro** del contenedor.
+  propio y las cuentas del dot viven en `<dir>/auth.json`, separadas de las tuyas: eso es lo que usa el modo Docker,
+  donde se firma **dentro** del contenedor. El home se le pasa al motor de dos formas a la vez: el flag de los
+  envoltorios conocidos (`gentle-shell --home <dir>` / `pi --agent-dir <dir>`) y `PI_CODING_AGENT_DIR=<dir>` en el
+  entorno del proceso, que es lo que hereda cualquier otro envoltorio (por ejemplo `TRANSLATOR_CMD="node cli.js"`) y
+  lo que Pi lee como su `--agent-dir`. Si el comando del motor fija **otro** home (`--home`/`--agent-dir`), el dot se
+  niega a arrancarlo con un mensaje claro en `/api/status` en vez de ignorar `GS_DOT_ENGINE_HOME` en silencio.
 - **Cerrar sesión** borra la credencial guardada de ese proveedor (las variables de entorno y `models.json` no se
   tocan).
 - **Requisito:** el ayudante necesita Node 22+ y el SDK de Pi (se instala con `cd auth-helper && npm install`, o se
@@ -194,7 +198,7 @@ cd ../desktop && GS_DOT_SELFTEST=1 npm start   # autoprueba de la app de escrito
 - **Captura:** el `AudioWorklet` mezcla a mono, baja a 16 kHz, convierte a PCM16 y envía bloques de ~100 ms.
 - **Transcripción en streaming (`backend/app/streaming.py`):** cada ~0.6 s de audio nuevo se re-transcribe la ventana sin confirmar, con el texto ya confirmado como contexto. Las palabras que coinciden en dos hipótesis seguidas se **confirman** (LocalAgreement-2); el resto es el **parcial**. Una línea se cierra en la puntuación, en una pausa o al pausar o detener.
 - **Whisper en GPU (`backend/app/stt/`):** las librerías CUDA vienen de pip (`requirements-gpu.txt`) y se precargan solas. El modelo se carga una sola vez y ▶ espera a que esté listo.
-- **Traducción (`backend/app/translate/pi_rpc.py`):** un proceso `gentle-shell -- --mode rpc --no-session --no-tools --no-skills --no-context-files --thinking off` vive todo el tiempo. Cada línea confirmada sale como un `prompt` JSONL, con las dos líneas anteriores como contexto, y los `text_delta` se reenvían al panel. El modelo se cambia por RPC (`get_available_models` / `set_model`) sin reiniciar. Si el proceso se cae, se reinicia y vuelve a aplicar el modelo guardado. Con `GS_DOT_ENGINE_HOME` se le agrega el flag del home propio (`backend/app/engine_home.py`).
+- **Traducción (`backend/app/translate/pi_rpc.py`):** un proceso `gentle-shell -- --mode rpc --no-session --no-tools --no-skills --no-context-files --thinking off` vive todo el tiempo. Cada línea confirmada sale como un `prompt` JSONL, con las dos líneas anteriores como contexto, y los `text_delta` se reenvían al panel. El modelo se cambia por RPC (`get_available_models` / `set_model`) sin reiniciar. Si el proceso se cae, se reinicia y vuelve a aplicar el modelo guardado. Con `GS_DOT_ENGINE_HOME` se le agrega el flag del home propio y `PI_CODING_AGENT_DIR` en el entorno (`backend/app/engine_home.py`).
 
 ### Protocolo WebSocket (`/ws`)
 

@@ -369,9 +369,15 @@ def create_app(
                         await send({"type": "error", "message": "invalid JSON"})
                         continue
                     if isinstance(msg, dict):
-                        if msg.get("type") in AUTH_MESSAGES:
+                        kind = msg.get("type")
+                        if not isinstance(kind, str):
+                            # R3-003: a list/object/number is a bad message, never a
+                            # dropped client (and never a crash in the dispatch below).
+                            await send({"type": "error", "message": "message 'type' must be a string"})
+                            continue
+                        if kind in AUTH_MESSAGES:
                             await accounts.handle(msg)
-                        elif msg.get("type") in ("stop", "pause"):
+                        elif kind in ("stop", "pause"):
                             # Both flush and wait for pending work; keep receiving meanwhile.
                             asyncio.create_task(session.handle_control(msg))
                         else:

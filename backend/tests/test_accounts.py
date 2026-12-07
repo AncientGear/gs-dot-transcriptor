@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from app import auth
+from app.auth_helper import AuthHelper, AuthHelperError, Login
 from app.engine_home import MODE_HOST, MODE_PRIVATE, EngineHome
 from app.main import Engines, create_app
 from app.store import SettingsStore
@@ -409,3 +410,63 @@ async def test_restart_never_interleaves_with_the_first_start():
     await restart
     assert translator.calls == ["start", "restart", "list"]
     assert engines.translator_status == "ready"
+
+
+# -- R1-001: a provider id cannot forge a log line ------------------------------
+
+
+def test_a_forged_provider_id_cannot_inject_log_lines(harness, caplog):
+    forged_login = "fake-oauth\nERROR gs-dot: fake log line from the attacker"
+    forged_logout = "fake-secret\r\nWARNING gs-dot: another fake line"
+    with caplog.at_level(logging.INFO, logger="gs-dot"):
+        with open_session(harness) as ws:
+            ws.send_json({"type": "auth_login", "providerId": forged_login, "method": "oauth"})
+            assert ws.receive_json()["type"] == "auth_done"
+            ws.send_json({"type": "auth_logout", "providerId": forged_logout})
+            assert ws.receive_json()["type"] == "auth_done"
+
+    lines = [record.getMessage() for record in caplog.records]
+    assert any("inicio de sesión" in line for line in lines)
+    assert any("sesión cerrada" in line for line in lines)
+    assert all("\n" not in line and "\r" not in line for line in lines)
+    # The id is still visible for support, just inert (repr-quoted).
+    assert any("fake-oauth\\nERROR" in line for line in lines)
+
+
+# -- the helper of a sign-in that never started must not stay running -----------
+
+
+class DiesAfterStart(AuthHelper):
+    """A helper that exits right after start(), so the login command cannot be sent."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.close_calls = 0
+
+    async def start(self):
+        await super().start()
+        assert self._proc is not None
+        await self._proc.wait()  # the helper is gone before it reads a single command
+
+    async def close(self):
+        self.close_calls += 1
+        await super().close()
+
+
+async def test_a_helper_that_dies_right_after_start_is_closed(tmp_path):
+    helper = DiesAfterStart(
+        (sys.executable, "-c", "raise SystemExit(0)"),
+        auth_path=tmp_path / "auth.json",
+        models_path=tmp_path / "models.json",
+    )
+    login = Login(helper, provider_id="fake-oauth", method="oauth", on_event=_never, timeout_s=5.0)
+
+    with pytest.raises(AuthHelperError):
+        await login.start()
+    assert helper.close_calls == 1
+    assert not helper.running  # the process was closed and reaped, not left behind
+    assert login.finished is False  # nothing was started, so nothing to supervise
+
+
+async def _never(event):
+    raise AssertionError(f"unexpected event: {event!r}")

@@ -169,6 +169,9 @@ function onServer(msg) {
     case 'hello':
       setChip(ui.chipWs, 'ready');
       applyEngines(msg);
+      // A reconnect is a new daemon session: the sign-in the old socket started is
+      // cancelled server-side, so its flow must not linger in the UI (R4-002).
+      if (authFlow) clearFlow();
       // The accounts pane may have been opened while the socket was still down.
       if (!ui.paneAccounts.hidden) requestProviders();
       break;
@@ -723,26 +726,53 @@ function copyValue(text, done) {
   showAccountsError('Este navegador no permite copiar desde la página.');
 }
 
+// A sign-in URL is engine input: only http(s) may become a real link. Anything
+// else (javascript:, data:, file:, a relative path, a non-string) is inert text.
+const SAFE_URL_SCHEMES = new Set(['https:', 'http:']);
+
+function safeAccountUrl(url) {
+  if (typeof url !== 'string') return '';
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return '';
+  }
+  return SAFE_URL_SCHEMES.has(parsed.protocol) ? trimmed : '';
+}
+
 function accountLink(url) {
+  // Only web links are links (L7: accountLink accepted any URL scheme):
+  // javascript:, data:, file: or garbage are shown as inert text, never as
+  // something the dot can be tricked into opening.
+  const safe = safeAccountUrl(url);
+  if (!safe) {
+    const plain = document.createElement('p');
+    plain.className = 'account-url';
+    plain.textContent = typeof url === 'string' ? url : '';
+    return plain;
+  }
   // Electron denies window.open for any origin, so a plain <a> there is dead.
   if (IS_SHELL) {
     const wrap = document.createElement('p');
     wrap.className = 'account-url';
     const code = document.createElement('code');
-    code.textContent = url;
+    code.textContent = safe;
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'btn ghost';
     button.textContent = 'Copiar enlace';
-    button.addEventListener('click', () => copyValue(url, 'Enlace copiado: pegalo en tu navegador.'));
+    button.addEventListener('click', () => copyValue(safe, 'Enlace copiado: pegalo en tu navegador.'));
     wrap.append(code, button);
     return wrap;
   }
   const link = document.createElement('a');
-  link.href = url;
+  link.href = safe;
   link.target = '_blank';
   link.rel = 'noreferrer';
-  link.textContent = url;
+  link.textContent = safe;
   return link;
 }
 
@@ -876,7 +906,23 @@ function startLogin(providerId, method) {
   authFlow = { providerId, node: createFlowNode(), prompt: null, done: false };
   renderAccounts();
   flowLine(method === 'oauth' ? 'Iniciando sesión…' : 'Guardando la API key…', 'hint');
+  // Visible while the sign-in runs, so a stuck flow is never a dead end (R4-004).
+  authFlow.node.append(accountCancelButton());
   send({ type: 'auth_login', providerId, method });
+}
+
+function accountCancelButton() {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'btn ghost account-cancel';
+  button.textContent = 'Cancelar';
+  button.addEventListener('click', () => {
+    if (!authFlow || authFlow.done) return;
+    send({ type: 'auth_cancel' });
+    button.disabled = true;
+    button.textContent = 'Cancelando…';
+  });
+  return button;
 }
 
 function logoutAccount(providerId) {
@@ -988,7 +1034,9 @@ function promptForm(prompt) {
     control.value = '';
     control.disabled = true;
     send.disabled = true;
-    flow.prompt = null;
+    // `authFlow`, not a local `flow`: this handler used to throw a ReferenceError
+    // after sending, so the form never settled (L7).
+    if (authFlow) authFlow.prompt = null;
   });
   return form;
 }
@@ -997,6 +1045,8 @@ function onAuthDone(msg) {
   const flow = authFlow;
   if (flow) {
     flow.done = true;
+    const cancel = flow.node.querySelector('.account-cancel');
+    if (cancel) cancel.disabled = true;
     if (msg.ok) clearFlow();
   }
   if (msg.ok) {

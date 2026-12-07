@@ -179,8 +179,14 @@ class Login:
     # -- lifecycle --------------------------------------------------------
 
     async def start(self) -> None:
-        await self._helper.start()
-        await self._helper.send({"cmd": "login", "providerId": self.provider_id, "method": self.method})
+        try:
+            await self._helper.start()
+            await self._helper.send({"cmd": "login", "providerId": self.provider_id, "method": self.method})
+        except BaseException:
+            # A helper that dies before the command arrives must not be left running
+            # (it would hold the engine home and never answer); close it, then fail.
+            await self._helper.close()
+            raise
         self._task = asyncio.create_task(self._run())
 
     @property

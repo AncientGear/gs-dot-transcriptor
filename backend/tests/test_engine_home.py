@@ -4,9 +4,22 @@ import json
 import os
 import stat
 
+import pytest
+
 from app.config import Settings
-from app.engine_home import MODE_HOST, MODE_PRIVATE, EngineHome, engine_home, host_agent_dir, with_home_flag
+from app.engine_home import (
+    AGENT_DIR_ENV,
+    MODE_HOST,
+    MODE_PRIVATE,
+    EngineHome,
+    engine_home,
+    home_conflict,
+    host_agent_dir,
+    with_home_flag,
+)
+from app.main import Engines
 from app.translate import create_translator
+from app.translate.base import TranslationError
 
 
 def _settings(**env):
@@ -105,3 +118,81 @@ def test_host_dir_falls_back_when_the_probe_binary_is_missing(tmp_path, monkeypa
 def test_host_mode_is_the_default():
     assert EngineHome().mode == MODE_HOST
     assert EngineHome(mode=MODE_HOST, dir=None).auth_path is None
+
+
+# -- F1: private mode must reach the engine whatever the command is -------------
+
+
+def test_private_mode_gives_any_engine_the_home_in_its_environment(tmp_path):
+    home = tmp_path / "engine"
+    settings = _settings(GS_DOT_ENGINE_HOME=str(home), TRANSLATOR_CMD="node cli.js")
+    translator = create_translator(settings)
+
+    # A wrapper we do not know cannot take a flag, but every engine inherits this.
+    assert translator._argv()[:2] == ["node", "cli.js"]
+    assert translator.child_env()[AGENT_DIR_ENV] == str(home)
+    assert translator._refusal is None
+
+
+def test_private_mode_keeps_the_wrapper_flag_and_the_environment(tmp_path):
+    home = tmp_path / "engine"
+    for command, flag in (("gentle-shell --", "--home"), ("pi --", "--agent-dir")):
+        translator = create_translator(_settings(GS_DOT_ENGINE_HOME=str(home), TRANSLATOR_CMD=command))
+        assert translator._argv()[:3] == [command.split()[0], flag, str(home)]
+        assert translator.child_env()[AGENT_DIR_ENV] == str(home)
+
+
+def test_host_mode_sets_no_engine_home_environment():
+    translator = create_translator(_settings(TRANSLATOR_CMD="gentle-shell --"))
+    assert translator.child_env() is None  # the daemon's environment, untouched
+
+
+def test_an_engine_that_pins_its_own_home_is_a_conflict(tmp_path):
+    other, home = tmp_path / "other", tmp_path / "engine"
+    for command in (
+        ["pi", "--agent-dir", str(other), "--"],
+        ["pi", f"--agent-dir={other}", "--"],
+        ["gentle-shell", "--home", str(other)],
+        ["node", "cli.js", "--agent-dir", str(other)],
+    ):
+        assert home_conflict(command, str(home)), command
+    # The same home, no flag at all, or no private home: nothing to refuse.
+    assert home_conflict(["pi", "--agent-dir", str(home), "--"], str(home)) is None
+    assert home_conflict(["node", "cli.js"], str(home)) is None
+    assert home_conflict(["pi", "--agent-dir", str(other)], None) is None
+    # A flag after the wrapper's `--` is a message for the engine, not a home.
+    assert home_conflict(["gentle-shell", "--", "--home", str(other)], str(home)) is None
+
+
+async def test_an_engine_pinning_another_home_refuses_to_start_with_a_clear_status(tmp_path):
+    other = tmp_path / "other"
+    settings = _settings(
+        GS_DOT_ENGINE_HOME=str(tmp_path / "engine"),
+        TRANSLATOR_CMD=f"pi --agent-dir {other} --",
+    )
+    translator = create_translator(settings)
+
+    class FakeSTT:
+        name = "fake-stt"
+
+        def load(self):
+            pass
+
+    engines = Engines(None, translator=translator, stt=FakeSTT())
+    await engines.warm_up()
+    status = engines.status()
+    assert status["translator"]["status"] == "error"
+    assert "GS_DOT_ENGINE_HOME" in status["errors"]["translator"]
+
+
+async def test_the_refusal_also_stops_a_lazy_start(tmp_path):
+    translator = create_translator(
+        _settings(
+            GS_DOT_ENGINE_HOME=str(tmp_path / "engine"),
+            TRANSLATOR_CMD=f"node cli.js --home {tmp_path / 'other'}",
+        )
+    )
+    with pytest.raises(TranslationError) as refused:
+        await translator.start()
+    assert "GS_DOT_ENGINE_HOME" in str(refused.value)
+    assert translator._proc is None  # nothing was spawned

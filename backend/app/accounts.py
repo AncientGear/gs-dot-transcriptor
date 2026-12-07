@@ -121,7 +121,8 @@ class Accounts:
             self._lock.release()
             await self._finish({"ok": False, "error": str(exc)})
             return
-        log.info("cuentas: inicio de sesión de %s con %s", provider_id, method)
+        # repr: a provider id is client input and must not be able to forge a log line (R1-001).
+        log.info("cuentas: inicio de sesión de %r con %r", provider_id, method)
         self._login = login
         self._task = asyncio.create_task(self._supervise(login))
 
@@ -163,7 +164,7 @@ class Accounts:
         except AuthHelperError as exc:
             await self._finish({"ok": False, "error": str(exc)})
             return
-        log.info("cuentas: sesión cerrada para %s", provider_id)
+        log.info("cuentas: sesión cerrada para %r", provider_id)  # repr, as in _start (R1-001)
         await self._credentials_changed({"ok": True})
 
     # -- internals --------------------------------------------------------

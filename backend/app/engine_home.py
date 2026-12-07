@@ -10,8 +10,11 @@ Two modes:
   --json`` reports as its home, else Pi's own ``~/.pi/agent``.
 * **private** (``GS_DOT_ENGINE_HOME=<dir>``, used by Docker): the engine is
   started with that home (``gentle-shell --home <dir>`` / ``pi --agent-dir
-  <dir>``) and the sign-in helper writes ``<dir>/auth.json``. Nothing of the
-  user's home is touched.
+  <dir>``) *and* with ``PI_CODING_AGENT_DIR=<dir>`` in its environment, which is
+  what reaches an unknown wrapper (``node cli.js``) that spawns Pi itself; the
+  sign-in helper writes ``<dir>/auth.json``. Nothing of the user's home is
+  touched. A command that pins a different home is refused instead of silently
+  ignoring ``GS_DOT_ENGINE_HOME``.
 
 ``auth.json`` and ``models.json`` always live at the top of the agent home,
 which is why the same resolution serves both the engine and the helper.
@@ -37,6 +40,8 @@ AGENT_DIR_ENV = "PI_CODING_AGENT_DIR"
 PROBE_TIMEOUT_S = 10.0
 # Wrappers that can be pointed at another agent home, and the flag each one takes.
 HOME_FLAGS = {"gentle-shell": "--home", "pi": "--agent-dir"}
+# Flags that pin an agent home themselves; ``--agent-dir`` also arrives as ``--agent-dir=<dir>``.
+HOME_ARG_NAMES = frozenset(HOME_FLAGS.values())
 
 
 @dataclass(frozen=True)
@@ -124,6 +129,63 @@ def with_home_flag(command: Sequence[str], home: str | None) -> list[str]:
         return argv
     flag = HOME_FLAGS.get(Path(argv[0]).name)
     if flag is None:
-        return argv  # an unknown wrapper keeps today's behaviour
+        return argv  # an unknown wrapper keeps its own argv; ``home_env`` still reaches it
     index = argv.index("--") if "--" in argv else len(argv)
     return [*argv[:index], flag, home, *argv[index:]]
+
+
+def home_env(home: str | None) -> dict[str, str]:
+    """Environment that points *any* engine -- and whatever it spawns -- at ``home`` (F1).
+
+    ``PI_CODING_AGENT_DIR`` is how Pi applies its own ``--agent-dir``
+    (docs/environment-variables.md, ``dist/cli/agent-dir-arg.js``), and a child
+    process inherits it, so a wrapper we have no flag for (``node cli.js``) still
+    gets the right home instead of silently using the user's ``~/.pi/agent``.
+    """
+    if not home:
+        return {}
+    return {AGENT_DIR_ENV: str(Path(home).expanduser())}
+
+
+def home_conflict(command: Sequence[str], home: str | None) -> str | None:
+    """A clear refusal when the engine command pins a *different* agent home.
+
+    The environment cannot win against an explicit ``--agent-dir``/``--home``, so
+    pretending the private home is in use would send sign-ins to credentials the
+    engine never reads. Only flags *before* the wrapper's ``--`` count: after it,
+    they are a message for the engine.
+    """
+    if not home:
+        return None
+    wanted = Path(home).expanduser()
+    argv = list(command)
+    for index, arg in enumerate(argv):
+        if arg == "--":
+            break
+        name, equals, inline = arg.partition("=")
+        if name not in HOME_ARG_NAMES:
+            continue
+        value = inline if equals else (argv[index + 1] if index + 1 < len(argv) else "")
+        if not value:
+            continue
+        if Path(value).expanduser() != wanted:
+            return (
+                f"el comando del motor fija su propio home ({name} {value}) y no puedo garantizar "
+                f"que use GS_DOT_ENGINE_HOME ({wanted}). Quitá ese flag: el daemon le pasa el home privado."
+            )
+    return None
+
+
+__all__ = [
+    "AGENT_DIR_ENV",
+    "AUTH_FILE",
+    "MODE_HOST",
+    "MODE_PRIVATE",
+    "MODELS_FILE",
+    "EngineHome",
+    "engine_home",
+    "home_conflict",
+    "home_env",
+    "host_agent_dir",
+    "with_home_flag",
+]

@@ -29,6 +29,7 @@ import contextlib
 import itertools
 import json
 import logging
+import os
 from collections.abc import Sequence
 
 from ..config import SUPPORTED_LANGS
@@ -86,9 +87,15 @@ class PiRpcTranslator:
         timeout_s: float = 45.0,
         reset_every: int = 25,
         startup_timeout_s: float = 60.0,
+        env: dict[str, str] | None = None,
+        refusal: str | None = None,
     ) -> None:
         self.name = "pi-rpc"
         self._command = list(command)
+        self._env = dict(env or {})
+        # A command that pins its own agent home (F1): starting it would ignore the
+        # credentials the sign-in helper writes, so it is refused instead.
+        self._refusal = refusal
         self._desired = model  # "provider/id" from the settings store or TRANSLATOR_MODEL
         self.current: dict | None = None  # last model the engine reported
         self.model_error: str | None = None  # why the saved model could not be applied
@@ -123,9 +130,20 @@ class PiRpcTranslator:
         ]
         return argv
 
+    def child_env(self) -> dict[str, str] | None:
+        """The engine's environment: the daemon's, plus a private engine home (F1).
+
+        ``None`` (inherit unchanged) in host mode, so today's behaviour stands.
+        """
+        if not self._env:
+            return None
+        return {**os.environ, **self._env}
+
     async def start(self) -> None:
         if self._proc and self._proc.returncode is None:
             return
+        if self._refusal:
+            raise TranslationError(self._refusal)
         argv = self._argv()
         log.info("starting translator engine: %s", " ".join(argv[: len(self._command) + 2]))
         try:
@@ -135,6 +153,7 @@ class PiRpcTranslator:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 limit=_STREAM_LIMIT,
+                env=self.child_env(),
             )
         except FileNotFoundError as exc:
             raise TranslationError(f"translator command not found: {self._command[0]!r}") from exc
