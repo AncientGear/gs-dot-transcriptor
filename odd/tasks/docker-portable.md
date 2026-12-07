@@ -30,7 +30,7 @@ and the Electron overlay can attach to a daemon running in Docker. Builds on odd
 
 | ID | Specs | Route | Commit |
 | :-- | :-- | :-- | :-- |
-| T1 | S2, S5 | writer: access key in daemon + web + Electron (replace /proc trust with key proof), tests | — |
+| T1 | S2, S5 | writer: access key in daemon + web + Electron (replace /proc trust with key proof), tests | 350e49e + fix (L4, L5) |
 | T2 | S3, S5 | writer after T1: Node sign-in helper over ModelRuntime, auth protocol, «Cuentas» view, engine restart | — |
 | T3 | S4, S1 | writer after T2: Dockerfile/compose (volume, CPU + GPU profile), Electron attach-to-Docker config, docs | — |
 
@@ -45,3 +45,17 @@ and the Electron overlay can attach to a daemon running in Docker. Builds on odd
   `<dataDir>/token` 0600, WS hello token with constant-time compare, close 4401, Origin allowlist, `#token=` in URL
   stored in sessionStorage (daemon.ts:140-157, 444-451, 580-607; design.md:78, 279, 310); no GPU in its Docker image.
   Pi RPC has no login command; `/login` is terminal-only (design.md:131).
+- **L4** (T1 verification, 350e49e): S5 met; S2 unmet — F1 blocker: desktop/lib/auth.js:87 sent `Bearer <key>` to the
+  unverified server on /api/auth/challenge, so a key-harvesting impostor passed (reproduced, stolenEqualsKey=true).
+  F2: full `#token=` URL went through logging (stderr), landed in a redirected log file. F3: permission check handler
+  reads `details.mediaTypes` but Electron passes `mediaType`. F4: existing config dir not re-tightened; `[::1]` origin.
+  Native review lineage review-dacbd9a36634b632 ESCALATED (unknown_causality R1-001; refuters corroborated findings on
+  verifyDaemon/verifyKey, log_startup_hint, setDisplayMediaRequestHandler); non-blocking: R3-002/R4-002 concurrent
+  first start reads an empty key file, R3-003 trailing slash in daemonUrl.
+- **L5** (parent design decision for the fix): the shell must never send the key to a server before that server proves
+  possession. Server proof moves to an unauthenticated endpoint `POST /auth/proof {nonce}` (outside /api/*, so S2's
+  "every /api/* needs the key" stays true) answering HMAC-SHA256(key, "gs-dot/server-proof/v1:" + nonce) — domain
+  separated so it can never be used as a client credential. A relay through the configured URL to a real daemon
+  reachable elsewhere remains a documented residual risk. The startup URL with the key is printed with print() to
+  stdout only when stdout is a TTY and not in a container; logging only ever carries the key file path ("never
+  logged in full" = never through logging).
