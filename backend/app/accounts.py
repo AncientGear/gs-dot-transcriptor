@@ -31,6 +31,11 @@ log = logging.getLogger("gs-dot")
 EVENT_KINDS = {"auth_url", "device_code", "prompt", "progress"}
 
 
+# Sign-in tasks that outlive their socket: they still own the shared lock and may be
+# restarting the engine with credentials already saved, so they are never cancelled.
+_DETACHED: set[asyncio.Task] = set()
+
+
 class Accounts:
     """One client's «Cuentas» state: a sign-in at most, and the messages around it."""
 
@@ -50,6 +55,7 @@ class Accounts:
         self._on_credentials_changed = on_credentials_changed
         self._login: Login | None = None
         self._task: asyncio.Task | None = None
+        self._closed = False
 
     # -- protocol ---------------------------------------------------------
 
@@ -69,19 +75,27 @@ class Accounts:
             await self._misuse(f"mensaje de cuentas desconocido: {kind}")
 
     async def close(self) -> None:
-        """The socket is gone: kill a sign-in that client started."""
-        task, self._task = self._task, None
-        login, self._login = self._login, None
+        """The socket is gone: kill the helper of a sign-in this client started.
+
+        The supervising task is never cancelled (R3-001/R4-001): it alone releases
+        the shared lock, and after a successful sign-in it may be restarting the
+        engine with credentials that are already saved. It finishes on its own,
+        detached, and sends nothing to the closed socket.
+        """
+        self._closed = True
+        login = self._login
         if login is not None:
             await login.cancel()
+        task = self._task
         if task is not None and not task.done():
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+            _DETACHED.add(task)
+            task.add_done_callback(_DETACHED.discard)
 
     # -- commands ---------------------------------------------------------
 
     async def _list(self) -> None:
+        if self._closed:
+            return
         try:
             providers = await self._client.list_providers()
         except AuthHelperError as exc:
@@ -175,11 +189,14 @@ class Accounts:
     async def _credentials_changed(self, result: dict) -> None:
         """After a real change: restart the engine when idle, answer, then show the new state."""
         with contextlib.suppress(Exception):
-            await self._on_credentials_changed()
+            # Shielded: whatever happens to this task, the engine restart runs to the end.
+            await asyncio.shield(self._on_credentials_changed())
         await self._finish(result)
         await self._list()
 
     async def _finish(self, result: dict) -> None:
+        if self._closed:
+            return
         await self._send({"type": "auth_done", **result})
 
     async def _relay(self, event: dict) -> None:
