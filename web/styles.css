@@ -234,13 +234,28 @@ body.pip .panel { block-size: 100dvh; }
    usable at 520x420. */
 .settings {
   position: absolute; inset: 0; z-index: 5;
-  display: grid; grid-template-rows: auto auto auto minmax(0, 1fr) auto; gap: .55rem;
+  display: grid; grid-template-rows: auto minmax(0, 1fr); gap: .5rem;
   padding: .6rem .75rem .75rem;
   background: var(--surface);
 }
 .settings[hidden] { display: none; }
 .settings-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
 .settings-head h2 { margin: 0; font-size: .95rem; }
+.sr-only {
+  position: absolute; inline-size: 1px; block-size: 1px;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+.tabs { display: flex; gap: .25rem; }
+.tab {
+  padding: .25rem .6rem;
+  background: transparent; border: 1px solid transparent; border-radius: 8px;
+  color: var(--muted); font-size: .8rem; cursor: pointer;
+}
+.tab:hover { color: var(--text); }
+.tab[aria-selected="true"] { background: var(--surface-2); border-color: var(--line); color: var(--text); }
+.pane { display: grid; gap: .55rem; min-block-size: 0; align-content: start; }
+.pane[hidden] { display: none; }
+#pane-model { grid-template-rows: auto auto minmax(0, 1fr) auto; }
 .settings-current { margin: 0; color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; }
 .settings-current strong { color: var(--text); font-weight: 600; }
 .settings input[type="search"] {
@@ -261,6 +276,57 @@ body.pip .panel { block-size: 100dvh; }
 .model small { margin-inline-start: auto; color: var(--muted); font-size: .7rem; }
 .settings-error { margin: 0; color: var(--bad); font-size: .8rem; }
 .settings-error[hidden] { display: none; }
+
+/* ---------------------------------------------------------------- accounts (Cuentas) */
+/* Inside the same overlay as the model picker (the gear), so it also works in
+   the 520x420 overlay window. It scrolls on its own. */
+#pane-accounts { overflow-y: auto; overscroll-behavior: contain; }
+.accounts-note {
+  margin: 0;
+  padding: .45rem .55rem;
+  border: 1px solid var(--warn); border-inline-start-width: 4px; border-radius: 8px;
+  background: color-mix(in oklab, var(--warn) 10%, var(--surface));
+  font-size: .78rem; line-height: 1.35;
+}
+.accounts-note[hidden] { display: none; }
+.accounts { display: grid; gap: .5rem; align-content: start; }
+.account {
+  display: grid; gap: .35rem;
+  padding: .55rem .6rem;
+  border: 1px solid var(--line); border-radius: 10px;
+  background: color-mix(in oklab, var(--surface-2) 45%, transparent);
+}
+.account-head { display: flex; align-items: center; gap: .5rem; }
+.account-head strong { font-size: .9rem; }
+.state {
+  margin-inline-start: auto; padding: .05rem .45rem; border-radius: 999px;
+  background: var(--surface-2); color: var(--muted); font-size: .7rem;
+}
+.state[data-connected="true"] { color: var(--ok); }
+.provider-id { color: var(--muted); font-size: .7rem; overflow-wrap: anywhere; }
+.account-actions { display: flex; flex-wrap: wrap; gap: .35rem; }
+.account-actions .btn { padding: .35rem .6rem; font-size: .8rem; }
+.account-flow {
+  display: grid; gap: .35rem;
+  margin-block-start: .2rem; padding-block-start: .35rem;
+  border-block-start: 1px dashed var(--line);
+}
+.account-flow p { margin: 0; }
+.account-flow a { color: var(--accent); overflow-wrap: anywhere; font-size: .8rem; }
+.account-url { display: grid; gap: .3rem; }
+.account-url code { font-size: .72rem; color: var(--accent); overflow-wrap: anywhere; }
+.account-url .btn { justify-self: start; padding: .25rem .55rem; font-size: .75rem; }
+.account-device { display: flex; align-items: center; gap: .4rem; font-size: .8rem; flex-wrap: wrap; }
+.account-device code { font-size: .85rem; letter-spacing: .12em; color: var(--accent); }
+.account-device .btn { padding: .2rem .5rem; font-size: .72rem; }
+.account-prompt { display: grid; gap: .3rem; }
+.account-prompt label { color: var(--muted); font-size: .78rem; }
+.account-prompt input,
+.account-prompt select {
+  padding: .35rem .5rem;
+  background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px;
+}
+.account-prompt .btn { justify-self: start; padding: .3rem .6rem; font-size: .8rem; }
 
 /* ---------------------------------------------------------------- desktop shell (?shell=desktop) */
 /* The Electron window *is* the panel: no page chrome, no popover, and a header

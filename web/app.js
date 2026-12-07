@@ -25,6 +25,9 @@ const ui = {
   settings: $('settings'), settingsClose: $('settings-close'),
   modelCurrent: $('model-current'), modelFilter: $('model-filter'),
   modelList: $('model-list'), settingsError: $('settings-error'),
+  tabModel: $('tab-model'), tabAccounts: $('tab-accounts'),
+  paneModel: $('pane-model'), paneAccounts: $('pane-accounts'),
+  accountsList: $('accounts-list'), accountsNote: $('accounts-note'), accountsError: $('accounts-error'),
   authSetup: $('auth-setup'), authPanel: $('auth-panel'),
 };
 
@@ -166,9 +169,20 @@ function onServer(msg) {
     case 'hello':
       setChip(ui.chipWs, 'ready');
       applyEngines(msg);
+      // The accounts pane may have been opened while the socket was still down.
+      if (!ui.paneAccounts.hidden) requestProviders();
       break;
     case 'settings':
       setTranslatorModel(msg.translatorModel ?? null);
+      break;
+    case 'auth_providers':
+      onAuthProviders(msg);
+      break;
+    case 'auth_event':
+      onAuthEvent(msg);
+      break;
+    case 'auth_done':
+      onAuthDone(msg);
       break;
     case 'state':
       setState(msg.state);
@@ -188,6 +202,7 @@ function onServer(msg) {
       break;
     case 'error':
       if (msg.scope === 'translate' && (msg.ids || msg.id != null)) markTranslationError(msg);
+      else if (msg.scope === 'auth') showAccountsError(msg.message);
       else say(`Error: ${msg.message}`);
       if (msg.scope === 'stt' && msg.code) {
         // The server refused to start: keep the button disabled and keep polling.
@@ -612,6 +627,7 @@ async function openSettings() {
   ui.settingsBtn.setAttribute('aria-expanded', 'true');
   ui.modelFilter.value = '';
   clearSettingsError();
+  selectTab('model');
   renderModels();
   await Promise.all([refreshModels(), refreshSavedSettings()]);
 }
@@ -648,6 +664,355 @@ async function applyModel(value) {
 ui.settingsBtn.addEventListener('click', () => (ui.settings.hidden ? openSettings() : closeSettings()));
 ui.settingsClose.addEventListener('click', closeSettings);
 ui.modelFilter.addEventListener('input', renderModels);
+ui.tabModel.addEventListener('click', () => selectTab('model'));
+ui.tabAccounts.addEventListener('click', () => selectTab('accounts'));
+
+// ---------------------------------------------------------------- accounts («Cuentas», S3)
+// Sign-in happens inside the engine home the daemon reads, so the dot only
+// relays: it lists the engine's providers and starts a login there. Prompts,
+// auth URLs and device codes arrive as auth_event; an answer goes back once and
+// is never kept in the page. Inside Electron window.open is denied, so there the
+// URL is shown with a copy button instead of a link.
+let authState = { providers: null, mode: null, home: null, error: null };
+let authFlow = null; // { providerId, node, prompt, done }
+
+function selectTab(which) {
+  const accounts = which === 'accounts';
+  ui.tabModel.setAttribute('aria-selected', String(!accounts));
+  ui.tabAccounts.setAttribute('aria-selected', String(accounts));
+  ui.tabModel.tabIndex = accounts ? -1 : 0;
+  ui.tabAccounts.tabIndex = accounts ? 0 : -1;
+  ui.paneModel.hidden = accounts;
+  ui.paneAccounts.hidden = !accounts;
+  if (accounts) {
+    clearAccountsError();
+    renderAccounts();
+    requestProviders();
+  }
+}
+
+function requestProviders() {
+  if (authBlocked) return;
+  if (ws?.readyState === WebSocket.OPEN) {
+    send({ type: 'auth_list' });
+    return;
+  }
+  // No socket yet (or reconnecting): say so instead of waiting forever.
+  authState = { providers: [], mode: authState.mode, home: authState.home, error: 'sin conexión con el daemon' };
+  renderAccounts();
+}
+
+function showAccountsError(message) {
+  if (!ui.accountsError) return;
+  ui.accountsError.textContent = message;
+  ui.accountsError.hidden = false;
+}
+
+function clearAccountsError() {
+  if (!ui.accountsError) return;
+  ui.accountsError.textContent = '';
+  ui.accountsError.hidden = true;
+}
+
+function copyValue(text, done) {
+  const finish = () => say(done);
+  if (navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(text).then(finish, () => showAccountsError('No pude copiar al portapapeles.'));
+    return;
+  }
+  showAccountsError('Este navegador no permite copiar desde la página.');
+}
+
+function accountLink(url) {
+  // Electron denies window.open for any origin, so a plain <a> there is dead.
+  if (IS_SHELL) {
+    const wrap = document.createElement('p');
+    wrap.className = 'account-url';
+    const code = document.createElement('code');
+    code.textContent = url;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn ghost';
+    button.textContent = 'Copiar enlace';
+    button.addEventListener('click', () => copyValue(url, 'Enlace copiado: pegalo en tu navegador.'));
+    wrap.append(code, button);
+    return wrap;
+  }
+  const link = document.createElement('a');
+  link.href = url;
+  link.target = '_blank';
+  link.rel = 'noreferrer';
+  link.textContent = url;
+  return link;
+}
+
+function createFlowNode() {
+  const node = document.createElement('div');
+  node.className = 'account-flow';
+  return node;
+}
+
+function flowLine(text, className = 'hint') {
+  const flow = ensureFlow();
+  const line = document.createElement('p');
+  line.className = className;
+  line.textContent = text;
+  flow.node.append(line);
+  flow.node.scrollTop = flow.node.scrollHeight;
+  return line;
+}
+
+function ensureFlow() {
+  if (!authFlow) {
+    authFlow = { providerId: null, node: createFlowNode(), prompt: null, done: false };
+    ui.accountsList.prepend(authFlow.node);
+  }
+  return authFlow;
+}
+
+function clearFlow() {
+  authFlow?.node.remove();
+  authFlow = null;
+}
+
+function renderAccounts() {
+  if (!ui.accountsList) return;
+  ui.accountsList.replaceChildren();
+  const { providers, error } = authState;
+  // In host mode these are the user's own Gentle Shell accounts (S3).
+  ui.accountsNote.hidden = authState.mode !== 'host';
+  if (authState.mode === 'host') {
+    ui.accountsNote.textContent =
+      'Estas son las cuentas de tu Gentle Shell' +
+      (authState.home ? ` (${authState.home})` : '') +
+      ': lo que cambies acá también cambia en tu terminal. Para tener cuentas propias del dot, arrancalo con GS_DOT_ENGINE_HOME.';
+  }
+  if (authFlow && authFlow.providerId === null) ui.accountsList.append(authFlow.node);
+  if (error) {
+    const failed = document.createElement('p');
+    failed.className = 'settings-error';
+    failed.textContent = `No pude leer las cuentas del motor: ${error}`;
+    ui.accountsList.append(failed);
+  }
+  if (!providers) {
+    const loading = document.createElement('p');
+    loading.className = 'hint';
+    loading.textContent = 'Leyendo las cuentas del motor…';
+    ui.accountsList.append(loading);
+    return;
+  }
+  if (!providers.length && !error) {
+    const empty = document.createElement('p');
+    empty.className = 'hint';
+    empty.textContent = 'El motor no ofrece ninguna cuenta para iniciar sesión acá.';
+    ui.accountsList.append(empty);
+    return;
+  }
+  for (const provider of providers) ui.accountsList.append(accountCard(provider));
+  // A flow whose provider vanished keeps its place at the top instead of disappearing.
+  if (authFlow && !authFlow.node.isConnected) ui.accountsList.prepend(authFlow.node);
+}
+
+function accountButton(label, onClick, disabled = false) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'btn ghost';
+  button.textContent = label;
+  button.disabled = disabled;
+  button.addEventListener('click', onClick);
+  return button;
+}
+
+function accountCard(provider) {
+  const card = document.createElement('article');
+  card.className = 'account';
+  card.dataset.provider = provider.id;
+  const busy = Boolean(authFlow && !authFlow.done);
+
+  const head = document.createElement('div');
+  head.className = 'account-head';
+  const name = document.createElement('strong');
+  name.textContent = provider.name || provider.id;
+  const badge = document.createElement('span');
+  badge.className = 'state';
+  badge.dataset.connected = String(Boolean(provider.connected));
+  badge.textContent = provider.connected ? 'conectado' : 'sin sesión';
+  head.append(name, badge);
+  card.append(head);
+
+  const id = document.createElement('code');
+  id.className = 'provider-id';
+  id.textContent = provider.source ? `${provider.id} · ${provider.source}` : provider.id;
+  card.append(id);
+
+  const methods = Array.isArray(provider.methods) ? provider.methods : [];
+  const actions = document.createElement('div');
+  actions.className = 'account-actions';
+  if (methods.includes('oauth')) {
+    actions.append(accountButton('Iniciar sesión', () => startLogin(provider.id, 'oauth'), busy));
+  }
+  if (methods.includes('api_key')) {
+    actions.append(accountButton('API key', () => startLogin(provider.id, 'api_key'), busy));
+  }
+  if (provider.connected) {
+    actions.append(accountButton('Cerrar sesión', () => logoutAccount(provider.id), busy));
+  }
+  if (actions.childElementCount) card.append(actions);
+
+  const refused = provider.unsupported?.oauth;
+  if (refused) {
+    const hint = document.createElement('p');
+    hint.className = 'hint';
+    hint.textContent = refused;
+    card.append(hint);
+  }
+  if (authFlow && authFlow.providerId === provider.id) card.append(authFlow.node);
+  return card;
+}
+
+function startLogin(providerId, method) {
+  clearAccountsError();
+  clearFlow();
+  authFlow = { providerId, node: createFlowNode(), prompt: null, done: false };
+  renderAccounts();
+  flowLine(method === 'oauth' ? 'Iniciando sesión…' : 'Guardando la API key…', 'hint');
+  send({ type: 'auth_login', providerId, method });
+}
+
+function logoutAccount(providerId) {
+  clearAccountsError();
+  clearFlow();
+  say(`Cerrando la sesión de ${providerId}…`);
+  send({ type: 'auth_logout', providerId });
+}
+
+function onAuthProviders(msg) {
+  authState = {
+    providers: Array.isArray(msg.providers) ? msg.providers : [],
+    mode: msg.mode ?? null,
+    home: msg.home ?? null,
+    error: msg.error ?? null,
+  };
+  renderAccounts(); // keeps a running flow attached to its provider card
+}
+
+function onAuthEvent(msg) {
+  const flow = ensureFlow();
+  switch (msg.kind) {
+    case 'auth_url': {
+      flowLine('Abrí este enlace para autorizar:');
+      flow.node.append(accountLink(msg.url));
+      if (msg.instructions) flowLine(msg.instructions);
+      break;
+    }
+    case 'device_code': {
+      const line = document.createElement('p');
+      line.className = 'account-device';
+      const code = document.createElement('code');
+      code.textContent = msg.code;
+      line.append('Código: ', code);
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn ghost';
+      button.textContent = 'Copiar código';
+      button.addEventListener('click', () => copyValue(msg.code, 'Código copiado.'));
+      line.append(button);
+      flow.node.append(line);
+      if (msg.url) {
+        flowLine('Después entrá en:');
+        flow.node.append(accountLink(msg.url));
+      }
+      break;
+    }
+    case 'prompt':
+      flow.prompt = msg;
+      flow.node.append(promptForm(msg));
+      break;
+    case 'progress':
+      flowLine(msg.message || '…');
+      break;
+    default:
+      flowLine(msg.message || String(msg.kind));
+  }
+  renderAccountsKeepingFlow();
+}
+
+function renderAccountsKeepingFlow() {
+  // Re-render only the headers/buttons: the flow node is appended again by
+  // accountCard, so its children (and the focused input) survive.
+  renderAccounts();
+  const input = ui.accountsList.querySelector('.account-flow input, .account-flow select');
+  if (input && !input.disabled) input.focus();
+}
+
+function promptForm(prompt) {
+  const form = document.createElement('form');
+  form.className = 'account-prompt';
+  const label = document.createElement('label');
+  label.textContent = prompt.message || 'Respuesta';
+  const id = `auth-prompt-${prompt.id}`;
+  label.htmlFor = id;
+  form.append(label);
+
+  let control;
+  if (Array.isArray(prompt.options) && prompt.options.length) {
+    control = document.createElement('select');
+    for (const option of prompt.options) {
+      const item = document.createElement('option');
+      item.value = option.id;
+      item.textContent = option.label || option.id;
+      control.append(item);
+    }
+  } else {
+    control = document.createElement('input');
+    control.type = prompt.secret || prompt.input === 'password' ? 'password' : 'text';
+    control.autocomplete = prompt.secret ? 'off' : 'one-time-code';
+    control.spellcheck = false;
+  }
+  control.id = id;
+  control.name = 'answer';
+  const send = document.createElement('button');
+  send.type = 'submit';
+  send.className = 'btn';
+  send.textContent = 'Enviar';
+  form.append(control, send);
+
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const value = control.value ?? '';
+    if (!value.trim()) return;
+    // The answer leaves the page once and is not kept anywhere.
+    if (ws?.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'auth_answer', id: prompt.id, value }));
+    }
+    control.value = '';
+    control.disabled = true;
+    send.disabled = true;
+    flow.prompt = null;
+  });
+  return form;
+}
+
+function onAuthDone(msg) {
+  const flow = authFlow;
+  if (flow) {
+    flow.done = true;
+    if (msg.ok) clearFlow();
+  }
+  if (msg.ok) {
+    say('Cuenta actualizada. El motor se reinicia con las credenciales nuevas.');
+    clearAccountsError();
+    // The daemon already restarted the engine; read the model list again (S3).
+    refreshModels();
+    refreshStatus();
+    requestProviders();
+    return;
+  }
+  const message = msg.error || 'No se pudo completar la operación.';
+  if (flow) flowLine(message, 'settings-error');
+  showAccountsError(message);
+  requestProviders();
+}
 
 // ---------------------------------------------------------------- captions
 // A line lives in the DOM while it is being spoken ("partial": the stable

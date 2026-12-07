@@ -178,6 +178,16 @@ class PiRpcTranslator:
                 task.cancel()
         _fail(self._responses, TranslationError("translator engine stopped"))
 
+    async def restart(self) -> None:
+        """Stop and start again so new credentials are read (S3).
+
+        Takes the run lock, so a translation in progress finishes first instead
+        of being cut off (the spec asks for a restart when idle).
+        """
+        async with self._run_lock:
+            await self.close()
+            await self.start()
+
     # -- translation ------------------------------------------------------
 
     async def translate(

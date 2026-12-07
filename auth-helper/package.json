@@ -1,0 +1,19 @@
+{
+  "name": "gs-dot-auth-helper",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Sign-in helper for GS Dot: talks to Pi's ModelRuntime over JSONL on stdin/stdout",
+  "type": "module",
+  "bin": {
+    "gs-dot-auth": "./src/cli.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.8.0"
+  }
+}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ..config import Settings
+from ..engine_home import with_home_flag
 from .base import NoopTranslator, Translator
 
 
@@ -15,7 +16,8 @@ def create_translator(settings: Settings, *, model: str | None = None) -> Transl
 
         chosen = model if model is not None else (settings.translator_model or None)
         return PiRpcTranslator(
-            command=settings.translator_cmd,
+            # A private engine home (S3) is a flag of the wrapper; host mode is untouched.
+            command=with_home_flag(settings.translator_cmd, settings.engine_home or None),
             model=chosen,
             timeout_s=settings.translator_timeout_s,
             reset_every=settings.translator_reset_every,

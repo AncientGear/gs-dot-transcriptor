@@ -5,8 +5,11 @@ from __future__ import annotations
 import os
 import shlex
 from dataclasses import dataclass, field
+from pathlib import Path
 
 SUPPORTED_LANGS = {"en": "English", "es": "Spanish"}
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_AUTH_HELPER = str(REPO_ROOT / "auth-helper" / "src" / "cli.js")
 
 
 def _env(name: str, default: str) -> str:
@@ -60,12 +63,23 @@ class Settings:
     translator_cmd: tuple[str, ...] = field(
         default_factory=lambda: tuple(shlex.split(_env("TRANSLATOR_CMD", "gentle-shell --")))
     )
+    # Private engine home (S3): unset = the user's own Gentle Shell home.
+    engine_home: str = field(default_factory=lambda: _env("GS_DOT_ENGINE_HOME", ""))
     translator_model: str = field(default_factory=lambda: _env("TRANSLATOR_MODEL", ""))
     translator_timeout_s: float = field(default_factory=lambda: _env_float("TRANSLATOR_TIMEOUT_S", 45.0))
     translator_reset_every: int = field(default_factory=lambda: _env_int("TRANSLATOR_RESET_EVERY", 25))
 
     # Voice activity: silence that flushes the committed tail
     min_silence_ms: int = field(default_factory=lambda: _env_int("MIN_SILENCE_MS", 600))
+
+    # Sign-in helper («Cuentas», S3): a Node CLI speaking JSONL over stdin/stdout.
+    auth_helper_cmd: tuple[str, ...] = field(
+        default_factory=lambda: tuple(shlex.split(_env("GS_DOT_AUTH_CMD", f"node {DEFAULT_AUTH_HELPER}")))
+    )
+    # Path or module specifier of the Pi SDK the helper imports (empty = the helper's own node_modules).
+    auth_helper_sdk: str = field(default_factory=lambda: _env("GS_DOT_PI_SDK", ""))
+    auth_login_timeout_s: float = field(default_factory=lambda: _env_float("GS_DOT_AUTH_TIMEOUT_S", 600.0))
+    auth_list_timeout_s: float = field(default_factory=lambda: _env_float("GS_DOT_AUTH_LIST_TIMEOUT_S", 60.0))
 
 
 settings = Settings()

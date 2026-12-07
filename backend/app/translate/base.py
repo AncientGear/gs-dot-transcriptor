@@ -17,6 +17,10 @@ class Translator(Protocol):
 
     async def start(self) -> None: ...
 
+    async def restart(self) -> None:
+        """Stop and start again so new credentials are picked up (S3)."""
+        ...
+
     async def close(self) -> None: ...
 
     async def translate(
@@ -44,6 +48,9 @@ class NoopTranslator:
     model_error: str | None = None
 
     async def start(self) -> None:
+        return None
+
+    async def restart(self) -> None:
         return None
 
     async def close(self) -> None:

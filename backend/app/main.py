@@ -7,7 +7,7 @@ import contextlib
 import json
 import logging
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -16,7 +16,10 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import auth
+from .accounts import Accounts
+from .auth_helper import AuthClient
 from .config import SUPPORTED_LANGS, settings
+from .engine_home import EngineHome, engine_home as engine_home_for
 from .session import ListeningSession
 from .store import ALLOWED_KEYS, SettingsStore
 from .stt import create_stt
@@ -29,6 +32,7 @@ log = logging.getLogger("gs-dot")
 WEB_DIR = Path(os.environ.get("WEB_DIR", Path(__file__).resolve().parents[2] / "web"))
 MAX_FRAME_BYTES = 256 * 1024  # ~8 s of 16 kHz PCM16; the browser sends ~100 ms chunks
 HELLO_TIMEOUT_S = 5.0  # a client that never sends its hello is disconnected (S2)
+AUTH_MESSAGES = frozenset({"auth_list", "auth_login", "auth_answer", "auth_cancel", "auth_logout"})
 
 
 async def _authenticated(ws: WebSocket, key: str, timeout: float) -> bool:
@@ -54,16 +58,50 @@ async def _authenticated(ws: WebSocket, key: str, timeout: float) -> bool:
 class Engines:
     """Shared, slow-to-start engines, warmed up in the background."""
 
-    def __init__(self, store: SettingsStore | None = None) -> None:
+    def __init__(self, store: SettingsStore | None = None, *, translator=None, stt=None) -> None:
         self.store = store
         # The saved choice wins; TRANSLATOR_MODEL is only the initial default (S4).
         saved = store.translator_model if store is not None else None
         initial = saved if saved is not None else (settings.translator_model or None)
-        self.stt = create_stt(settings)
-        self.translator = create_translator(settings, model=initial)
+        self.stt = stt if stt is not None else create_stt(settings)
+        self.translator = translator if translator is not None else create_translator(settings, model=initial)
         self.stt_status = "loading"
         self.translator_status = "starting"
         self.errors: dict[str, str] = {}
+        # Serialises the first start and the post-sign-in restarts (S3): they must
+        # never interleave, or one would kill the engine the other is waiting on.
+        self._engine_lock = asyncio.Lock()
+
+    async def restart_translator(self) -> None:
+        """Restart the engine so it reads new credentials, then re-apply the saved model (S3).
+
+        ``restart()`` waits for a running translation, and ``start()`` already
+        re-applies the desired model; listing first proves the engine answers
+        again, and the explicit ``set_model`` covers an engine that came back on
+        its own default.
+        """
+        async with self._engine_lock:
+            saved = self.store.translator_model if self.store is not None else None
+            self.translator_status = "restarting"
+            try:
+                await self.translator.restart()
+            except Exception as exc:
+                log.error("no pude reiniciar el motor de traducción: %s", exc)
+                self.translator_status = "error"
+                self.errors["translator"] = str(exc)
+                return
+            self.translator_status = "ready"
+            self.errors.pop("translator", None)
+            try:
+                await self.translator.list_models()
+            except Exception as exc:  # the catalog is only a warm-up here
+                log.warning("el motor no listó sus modelos tras el inicio de sesión: %s", exc)
+            if saved:
+                provider, _, model_id = saved.partition("/")
+                try:
+                    await self.translator.set_model(provider, model_id)
+                except TranslationError as exc:
+                    log.warning("el modelo guardado %s no está disponible: %s", saved, exc)
 
     async def warm_up(self) -> None:
         await asyncio.gather(self._warm_stt(), self._warm_translator())
@@ -77,13 +115,14 @@ class Engines:
             self.stt_status, self.errors["stt"] = "error", str(exc)
 
     async def _warm_translator(self) -> None:
-        try:
-            await self.translator.start()
-            self.translator_status = "ready"
-        except Exception as exc:
-            # Not fatal: the translator retries on the next segment.
-            log.error("translator failed to start: %s", exc)
-            self.translator_status, self.errors["translator"] = "error", str(exc)
+        async with self._engine_lock:
+            try:
+                await self.translator.start()
+                self.translator_status = "ready"
+            except Exception as exc:
+                # Not fatal: the translator retries on the next segment.
+                log.error("translator failed to start: %s", exc)
+                self.translator_status, self.errors["translator"] = "error", str(exc)
 
     def status(self) -> dict:
         translator = self.translator
@@ -107,8 +146,11 @@ def create_app(
     token_path: Path | str | None = None,
     port: int | None = None,
     hello_timeout: float = HELLO_TIMEOUT_S,
+    engine_home: EngineHome | None = None,
+    auth_helper_cmd: Sequence[str] | None = None,
+    auth_timeout: float | None = None,
 ) -> FastAPI:
-    """Build the app; tests inject a fake engine factory, a store and a key path."""
+    """Build the app; tests inject a fake engine factory, a store, a key path and the engine home."""
 
     @asynccontextmanager
     async def lifespan(instance: FastAPI):
@@ -117,6 +159,17 @@ def create_app(
         key_path = Path(token_path) if token_path is not None else auth.token_path()
         instance.state.access_key = auth.load_or_create_key(key_path)
         auth.log_startup_hint(instance.state.access_key, key_path, host=settings.host, port=app_port)
+        # Which agent home the engine (and so the sign-ins) uses (S3).
+        home = engine_home if engine_home is not None else await asyncio.to_thread(engine_home_for, settings)
+        instance.state.engine_home = home
+        instance.state.auth_client = AuthClient(
+            command=auth_helper_cmd if auth_helper_cmd is not None else settings.auth_helper_cmd,
+            home=home,
+            sdk=settings.auth_helper_sdk,
+            login_timeout_s=auth_timeout if auth_timeout is not None else settings.auth_login_timeout_s,
+            list_timeout_s=settings.auth_list_timeout_s,
+        )
+        instance.state.auth_lock = asyncio.Lock()
         # The engines read the saved model here, before they start (S4).
         engines = engines_factory(saved)
         instance.state.engines = engines
@@ -138,6 +191,9 @@ def create_app(
     app.state.clients = set()
     app.state.access_key = ""
     app.state.hello_timeout = hello_timeout
+    app.state.engine_home = engine_home
+    app.state.auth_client = None
+    app.state.auth_lock = None
     app.state.allowed_origins = auth.default_origins(app_port) | auth.parse_allowed_origins(
         os.environ.get("GS_DOT_ALLOWED_ORIGINS")
     )
@@ -285,6 +341,18 @@ def create_app(
             send=send,
             stt_status=lambda: engines.stt_status,
         )
+
+        async def credentials_changed() -> None:
+            # New credentials only matter once the engine restarts; it waits for idle work.
+            await engines.restart_translator()
+
+        accounts = Accounts(
+            client=app.state.auth_client,
+            home=app.state.engine_home,
+            lock=app.state.auth_lock,
+            send=send,
+            on_credentials_changed=credentials_changed,
+        )
         await send({"type": "hello", **engines.status()})
         try:
             while True:
@@ -301,7 +369,9 @@ def create_app(
                         await send({"type": "error", "message": "invalid JSON"})
                         continue
                     if isinstance(msg, dict):
-                        if msg.get("type") in ("stop", "pause"):
+                        if msg.get("type") in AUTH_MESSAGES:
+                            await accounts.handle(msg)
+                        elif msg.get("type") in ("stop", "pause"):
                             # Both flush and wait for pending work; keep receiving meanwhile.
                             asyncio.create_task(session.handle_control(msg))
                         else:
@@ -310,6 +380,7 @@ def create_app(
             pass
         finally:
             app.state.clients.discard(send)
+            await accounts.close()
             await session.close()
 
     if WEB_DIR.is_dir():
