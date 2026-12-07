@@ -31,7 +31,7 @@ and the Electron overlay can attach to a daemon running in Docker. Builds on odd
 | ID | Specs | Route | Commit |
 | :-- | :-- | :-- | :-- |
 | T1 | S2, S5 | writer: access key in daemon + web + Electron (replace /proc trust with key proof), tests | 350e49e, 954fc83, 3e5fea8 (L4–L6) |
-| T2 | S3, S5 | writer after T1: Node sign-in helper over ModelRuntime, auth protocol, «Cuentas» view, engine restart | — |
+| T2 | S3, S5 | writer after T1: Node sign-in helper over ModelRuntime, auth protocol, «Cuentas» view, engine restart | 4fc94b0, correction, 992be67 (L7, L8) |
 | T3 | S4, S1 | writer after T2: Dockerfile/compose (volume, CPU + GPU profile), Electron attach-to-Docker config, docs | — |
 
 ## Log
@@ -75,3 +75,10 @@ and the Electron overlay can attach to a daemon running in Docker. Builds on odd
   3cbb2e9; approved, authority burned. Advisories: R1-001 log injection via providerId, R1-002 auth_list flood,
   R3-002 logout without the lock, R3-003 non-string type crashes the WS, R3-004 repo path with spaces, R4-002 stale
   flow after reconnect, R4-003 inline awaits, R4-004 no cancel button.
+- **L8** (T2 closed): fix pass 992be67 (PI_CODING_AGENT_DIR in the engine env for any wrapper, refusal of a conflicting
+  home flag, non-string WS type, promptForm, http(s)-only account links, Cancelar + flow reset on reconnect, %r log
+  fields, helper closed on failed start). Independent re-verification: S3 met, S5 met, F1 and all six advisories
+  fixed (live: engine child env carried the temp home; fake-key sign-in made 41 openai models appear; key in no log).
+  Native review review-152bec4ca1140769 approved, authority burned. Carried into T3: home_conflict does not scan after
+  `--` (gentle-shell -- --agent-dir /other slips through) and compares unresolved paths (relative/symlink false
+  refusal). auth.json mode in the temp home seen as -rw------- (guard blocked a direct stat).
