@@ -66,3 +66,12 @@ and the Electron overlay can attach to a daemon running in Docker. Builds on odd
   every grant takes a fresh proof, browser opening re-verifies, all logs pass redactToken, POSIX-only uid checks);
   targeted validator approved; authority burned. Follow-ups: R3-003 path-prefixed daemonUrl for /auth/proof, R3-004
   stdout/in-container assertion missing in the never-prints test, N2 mkdir default mode warning.
+- **L7** (T2 checks at 4fc94b0): independent verification → S5 met, S3 unmet: F1 blocker — engine_home.with_home_flag
+  drops GS_DOT_ENGINE_HOME when the engine command is neither gentle-shell nor pi (e.g. `node cli.js`), so the engine
+  never sees credentials the helper wrote. Advisories: send on closed socket after close; web/app.js:991 `flow` not
+  defined in promptForm; accountLink accepts any URL scheme; helper not closed if sending login fails; auth_list/logout
+  awaited inline. auth.json 0600 not checked live (guard blocked the path; SDK creates it 0600). Native review
+  review-3daa5d0f63ab194d → R3-001/R4-001 (close() cancelled the lock-owning task / unshielded restart) corrected in
+  3cbb2e9; approved, authority burned. Advisories: R1-001 log injection via providerId, R1-002 auth_list flood,
+  R3-002 logout without the lock, R3-003 non-string type crashes the WS, R3-004 repo path with spaces, R4-002 stale
+  flow after reconnect, R4-003 inline awaits, R4-004 no cancel button.
