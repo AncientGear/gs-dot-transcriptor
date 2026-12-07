@@ -122,7 +122,13 @@ async function verifyDaemon({ baseUrl, token, nonce = freshNonce(), timeoutMs = 
   };
 }
 
+/** Remove the access key from any text (URLs, error messages) before it is logged or shown. */
+function redactToken(text) {
+  return String(text ?? '').replace(/#token=[^\s'"<>]*/g, '#token=…');
+}
+
 module.exports = {
+  redactToken,
   PROOF_PATH,
   PROOF_PREFIX,
   defaultConfigDir,

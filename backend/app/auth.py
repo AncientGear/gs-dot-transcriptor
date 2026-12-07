@@ -67,14 +67,23 @@ def token_path(directory: Path | str | None = None) -> Path:
     return (Path(directory) if directory is not None else config_dir()) / TOKEN_FILENAME
 
 
+def _current_uid() -> int | None:
+    """The POSIX uid, or None on Windows (no os.getuid): there the user's profile ACLs protect the file."""
+    getuid = getattr(os, "getuid", None)
+    return getuid() if getuid is not None else None
+
+
 def _private_dir(directory: Path) -> None:
     """Create the key's directory private, re-tightening an existing one of ours."""
     directory.mkdir(parents=True, exist_ok=True)
+    me = _current_uid()
+    if me is None:
+        return
     info = directory.stat()
-    if info.st_uid != os.getuid():
+    if info.st_uid != me:
         raise AccessKeyError(
             f"the access key directory {directory} belongs to uid {info.st_uid}, not to you "
-            f"(uid {os.getuid()}); fix its ownership or point GS_DOT_CONFIG_DIR somewhere else"
+            f"(uid {me}); fix its ownership or point GS_DOT_CONFIG_DIR somewhere else"
         )
     mode = stat.S_IMODE(info.st_mode)
     if mode != DIR_MODE:
@@ -92,13 +101,14 @@ def _read(path: Path) -> str:
         info = path.stat()
     except OSError as exc:
         raise AccessKeyError(f"cannot read the access key in {path}: {exc}") from exc
-    if info.st_uid != os.getuid():
+    me = _current_uid()
+    if me is not None and info.st_uid != me:
         raise AccessKeyError(
-            f"the access key file {path} belongs to uid {info.st_uid}, not to you (uid {os.getuid()}); "
+            f"the access key file {path} belongs to uid {info.st_uid}, not to you (uid {me}); "
             "fix its ownership or point GS_DOT_CONFIG_DIR somewhere else"
         )
     mode = stat.S_IMODE(info.st_mode)
-    if mode & 0o077:
+    if me is not None and mode & 0o077:
         try:
             os.chmod(path, FILE_MODE)
             log.warning("the access key file %s had mode %04o; tightened it to 0600", path, mode)

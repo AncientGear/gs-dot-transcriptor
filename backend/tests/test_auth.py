@@ -503,3 +503,10 @@ def test_default_origins_include_ipv6_loopback():
         "http://localhost:4318",
         "http://[::1]:4318",
     }
+
+
+def test_key_works_without_posix_uids(monkeypatch, tmp_path):
+    """R3-001/R4-001: Windows has no os.getuid; the key must still be created and reused."""
+    monkeypatch.delattr(auth.os, "getuid", raising=False)
+    first = auth.load_or_create_key(tmp_path / "cfg")
+    assert first and first == auth.load_or_create_key(tmp_path / "cfg")

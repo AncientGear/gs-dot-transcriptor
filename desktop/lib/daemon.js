@@ -124,7 +124,12 @@ class Daemon {
     const proof = await verifyDaemon({ baseUrl: this.baseUrl, token });
     this.localDefence = this._localDefence();
     this.trusted = proof.ok && this.localDefence.ok !== false;
-    this.lastVerify = { ...proof, local: this.localDefence };
+    // `ok` is the combined answer every caller must use: the key proof AND the
+    // local /proc defence (when it can see the listener). `proofOk` keeps the raw proof.
+    const reason = this.trusted || !proof.ok
+      ? proof.reason
+      : `el proceso que escucha no es el daemon de GS Dot (${this.localDefence.detail || 'defensa local'})`;
+    this.lastVerify = { ...proof, proofOk: proof.ok, ok: this.trusted, reason, local: this.localDefence };
     if (process.env.GS_DOT_DEBUG) {
       this._log(`verify: ok=${this.trusted} ms=${proof.ms.toFixed(2)} local=${JSON.stringify(this.localDefence)}`);
     }

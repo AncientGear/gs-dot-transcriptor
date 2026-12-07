@@ -19,7 +19,7 @@ const path = require('node:path');
 
 const { Daemon } = require('./lib/daemon');
 const { DEFAULT_SHORTCUT, loadSettings, loadWindowState, normalizeDaemonUrl, saveWindowState } = require('./lib/store');
-const { defaultTokenFile, expandHome, readToken, sameOrigin } = require('./lib/auth');
+const { defaultTokenFile, expandHome, readToken, redactToken, sameOrigin } = require('./lib/auth');
 const { permissionDecision } = require('./lib/permissions');
 const { createTrayIcon } = require('./lib/icon');
 const { runSelfTest, REPORT_JSON, REPORT_PNG } = require('./lib/selftest');
@@ -36,10 +36,11 @@ const TRANSPARENT = process.env.GS_DOT_TRANSPARENT === '1';
 const LOOPBACK_AUDIO = process.platform === 'win32' || process.env.GS_DOT_LOOPBACK === '1';
 const PANEL_URL_SUFFIX = '/?shell=desktop';
 
-const log = (...args) => console.log('[gs-dot]', ...args);
+// Every line goes through redactToken: no log line may ever carry the access key (R3-002).
+const log = (...args) => console.log('[gs-dot]', ...args.map((a) => (typeof a === 'string' ? redactToken(a) : a)));
 
 // Never let the key reach a log: the panel URL carries it once, in the hash.
-const sanitizeUrl = (value) => String(value || '').replace(/#token=.*$/, '#token=…');
+const sanitizeUrl = (value) => redactToken(value || '');
 
 let daemon = null;
 let systemAudio = null;
@@ -192,7 +193,7 @@ async function finishSelfTest(registered, loadError) {
 }
 
 function fatal(err) {
-  const message = err && err.message ? err.message : String(err);
+  const message = redactToken(err && err.message ? err.message : String(err));
   console.error(`[gs-dot] ${message}`);
   if (SELFTEST) {
     try {
@@ -218,7 +219,9 @@ function configureSession(daemon) {
 
   ses.setPermissionRequestHandler((webContents, permission, callback, details) => {
     const requestingUrl = details?.requestingUrl || details?.securityOrigin || webContents?.getURL() || '';
-    const decision = permissionDecision({ permission, details, requestingUrl, trusted: daemon.isTrusted(), baseUrl });
+    // Kind/origin are checked here; trust is never taken from the cache for a grant:
+    // a fresh proof below decides it, so a transient failure does not block media forever.
+    const decision = permissionDecision({ permission, details, requestingUrl, trusted: true, baseUrl });
     if (!decision.allowed) {
       log(`permiso denegado: ${permission} (${decision.reason})`);
       callback(false);
@@ -227,7 +230,7 @@ function configureSession(daemon) {
     // A grant always re-verifies with a fresh nonce, never on the cached proof.
     verifyAccess(`permiso ${permission}`)
       .then((proof) => {
-        const allowed = proof.ok && daemon.isTrusted();
+        const allowed = proof.ok; // combined: key proof AND local defence
         if (!allowed) log(`permiso denegado: ${permission} (${proof.reason})`);
         callback(allowed);
       })
@@ -399,7 +402,7 @@ async function loadOverlay() {
     });
     win.loadURL(url).catch((err) => {
       clearTimeout(timer);
-      reject(err);
+      reject(new Error(redactToken(err && err.message ? err.message : String(err))));
     });
   });
 }
@@ -440,9 +443,15 @@ function createTray() {
 }
 
 /** The browser is a normal client: same UI, same key, in the URL hash once. */
-function openInBrowser() {
+async function openInBrowser() {
+  // The key goes to the browser only after a fresh proof from this exact daemon.
+  const proof = await verifyAccess('abrir en el navegador').catch((err) => ({ ok: false, reason: err.message }));
+  if (!proof.ok) {
+    log(`no abro el navegador: el daemon no demostró tener la clave (${proof.reason})`);
+    return;
+  }
   const url = `${daemon.baseUrl}/#token=${encodeURIComponent(accessToken || '')}`;
-  shell.openExternal(url).catch((err) => log(`no pude abrir el navegador: ${err.message}`));
+  shell.openExternal(url).catch((err) => log(`no pude abrir el navegador: ${redactToken(err.message)}`));
 }
 
 function refreshTrayMenu() {
