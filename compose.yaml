@@ -1,43 +1,102 @@
-# GS Dot transcriptor, SERVER mode (optional). The recommended way on your own
-# machine is the host launcher, scripts/gs-dot.sh (see README).
-# Inside the container only providers whose sign-in lives in auth.json work
-# (API keys are the safest: OAuth tokens rotate on the host). claude-bridge does not.
-#   PI_AUTH_FILE=~/.gentle-shell/agent/auth.json docker compose up -d --build
-#   -> http://localhost:4318
+# GS Dot transcriptor in Docker: portable mode (S4).
+#
+# The container owns its own engine home and its sign-ins; nothing of your host
+# `auth.json` is mounted or copied. Sign in from the dot's ⚙ → Cuentas view
+# **inside the container** (API key; Claude needs an Anthropic API key, and
+# claude-bridge stays host-mode only). The engine home, the Whisper/Hugging Face
+# models and the caches live in the `gs-dot-home` volume.
+#
+#   scripts/gs-dot.sh docker up     # creates ./data/config (0700) and starts it
+#   docker compose up -d --build    # by hand: create ./data/config first, see below
+#
+# The daemon's access key (`<data>/config/token`, 0600) lives in a **host bind
+# mount**, so the Electron app on the host can read it and attach:
+# `tokenFile: "<repo>/data/config/token"`. Change the location with
+# GS_DOT_DATA_DIR (default ./data).
+#
+# The published port is loopback only on purpose: the browser only gives the
+# microphone and tab capture to a secure context, and localhost is one. For a
+# remote/HTTPS proxy terminate TLS in the proxy and add the public origin to
+# GS_DOT_ALLOWED_ORIGINS (comma-separated or a JSON list); the daemon itself
+# listens on 0.0.0.0 *inside* the container (GS_DOT_HOST).
+#
 # Every setting has a default; override any of them in your shell or in a .env
 # file next to this one (see README, "Configuración").
-# The port binds to loopback only: the browser treats localhost as a secure
-# context, which microphone and tab capture require.
+name: gs-dot
+
+x-gs-dot-environment: &gs-dot-environment
+  TRANSLATOR: ${TRANSLATOR:-pi}
+  # Plain Pi, not gentle-shell: a translation is one plain model call, and plain
+  # `pi` answers the RPC handshake (get_state) right away in a fresh home, where
+  # the gentle-shell wrapper can stall its startup (see README, Docker).
+  TRANSLATOR_CMD: ${TRANSLATOR_CMD:-pi}
+  # Initial model only; the dot's settings (gear) choose it afterwards and persist it.
+  TRANSLATOR_MODEL: ${TRANSLATOR_MODEL:-}
+  TRANSLATOR_TIMEOUT_S: ${TRANSLATOR_TIMEOUT_S:-45}
+  TRANSLATOR_RESET_EVERY: ${TRANSLATOR_RESET_EVERY:-25}
+  # Private engine home inside the volume: the sign-ins live here, not on the host.
+  GS_DOT_ENGINE_HOME: ${GS_DOT_ENGINE_HOME:-/home/app/.gentle-shell/agent}
+  # The sign-in helper imports the Pi SDK already installed in the image.
+  GS_DOT_PI_SDK: ${GS_DOT_PI_SDK:-/usr/local/lib/node_modules/@earendil-works/pi-coding-agent}
+  # Extra origins for a remote/HTTPS proxy, e.g. https://gs-dot.example.com
+  GS_DOT_ALLOWED_ORIGINS: ${GS_DOT_ALLOWED_ORIGINS:-}
+  STT_PROVIDER: ${STT_PROVIDER:-local}
+  WHISPER_MODEL: ${WHISPER_MODEL:-small}
+  WHISPER_DEVICE: ${WHISPER_DEVICE:-cpu}
+  WHISPER_COMPUTE_TYPE: ${WHISPER_COMPUTE_TYPE:-default}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  OPENAI_STT_MODEL: ${OPENAI_STT_MODEL:-gpt-4o-transcribe}
+  MIN_SILENCE_MS: ${MIN_SILENCE_MS:-600}
+  STREAM_INTERVAL_S: ${STREAM_INTERVAL_S:-0.6}
+  MAX_WINDOW_S: ${MAX_WINDOW_S:-15}
+
 services:
   gs-dot:
-    build: .
+    build:
+      context: .
+      target: runtime
+      args:
+        # Match your host uid so the bind-mounted config dir is writable inside.
+        GS_DOT_UID: ${GS_DOT_UID:-1000}
     restart: unless-stopped
-    environment:
-      TRANSLATOR: ${TRANSLATOR:-pi}
-      TRANSLATOR_CMD: ${TRANSLATOR_CMD:-gentle-shell --}
-      # Initial model only; the dot's settings (gear) choose it afterwards and persist it.
-      TRANSLATOR_MODEL: ${TRANSLATOR_MODEL:-openai-codex/gpt-5.6-luna}
-      TRANSLATOR_TIMEOUT_S: ${TRANSLATOR_TIMEOUT_S:-45}
-      TRANSLATOR_RESET_EVERY: ${TRANSLATOR_RESET_EVERY:-25}
-      STT_PROVIDER: ${STT_PROVIDER:-local}
-      WHISPER_MODEL: ${WHISPER_MODEL:-small}
-      WHISPER_DEVICE: ${WHISPER_DEVICE:-cpu}
-      WHISPER_COMPUTE_TYPE: ${WHISPER_COMPUTE_TYPE:-default}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      OPENAI_STT_MODEL: ${OPENAI_STT_MODEL:-gpt-4o-transcribe}
-      MIN_SILENCE_MS: ${MIN_SILENCE_MS:-600}
-      STREAM_INTERVAL_S: ${STREAM_INTERVAL_S:-0.6}
-      MAX_WINDOW_S: ${MAX_WINDOW_S:-15}
+    environment: *gs-dot-environment
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
     volumes:
-      - gs-dot-home:/home/app # engine home + downloaded Whisper models
-      # Your engine sign-ins, read-only; the entrypoint copies them inside.
-      - ${PI_AUTH_FILE:?set PI_AUTH_FILE to your auth.json, e.g. ~/.gentle-shell/agent/auth.json}:/run/secrets/pi-auth.json:ro
+      # Engine home (auth.json, models.json) + Whisper/HF models + caches.
+      - type: volume
+        source: gs-dot-home
+        target: /home/app
+      # Access key (0600) + daemon settings, on a host path so the desktop app
+      # can read the key. It must already exist and belong to you (0700): Docker
+      # would otherwise create it as root. `scripts/gs-dot.sh docker up` does it.
+      - type: bind
+        source: ${GS_DOT_DATA_DIR:-./data}/config
+        target: /home/app/.config/gs-dot
+        bind:
+          create_host_path: false
     ports:
       - "127.0.0.1:${GS_DOT_PUBLISHED_PORT:-4318}:4318"
+
+  # Optional GPU: same image plus pip CUDA libs, CPU omitted. Run *one* of the two
+  # (they publish the same port and share the same volumes):
+  #   docker compose --profile gpu up -d --build
+  #   -> start only the GPU service: docker compose --profile gpu up -d gs-dot-gpu
+  # Requires NVIDIA drivers + nvidia-container-toolkit on the host (`docker info`
+  # lists an `nvidia` runtime); this is not exercised on a runc-only Docker.
+  gs-dot-gpu:
+    profiles:
+      - gpu
+    extends:
+      service: gs-dot
+    build:
+      target: gpu
+    environment:
+      WHISPER_DEVICE: ${WHISPER_DEVICE:-cuda}
+      WHISPER_COMPUTE_TYPE: ${WHISPER_COMPUTE_TYPE:-float16}
+    gpus: all
 
 volumes:
   gs-dot-home:

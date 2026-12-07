@@ -152,28 +152,37 @@ def home_conflict(command: Sequence[str], home: str | None) -> str | None:
 
     The environment cannot win against an explicit ``--agent-dir``/``--home``, so
     pretending the private home is in use would send sign-ins to credentials the
-    engine never reads. Only flags *before* the wrapper's ``--`` count: after it,
-    they are a message for the engine.
+    engine never reads. Every argument counts, including those after the
+    wrapper's ``--``: there the flag is meant for the engine itself, and
+    ``gentle-shell -- --agent-dir /other`` does run Pi with that other home.
+    Paths are compared as the OS resolves them, so a relative or symlinked
+    spelling of the private home is the same home, not a conflict.
     """
     if not home:
         return None
-    wanted = Path(home).expanduser()
+    wanted = _resolved(home)
     argv = list(command)
     for index, arg in enumerate(argv):
-        if arg == "--":
-            break
         name, equals, inline = arg.partition("=")
         if name not in HOME_ARG_NAMES:
             continue
         value = inline if equals else (argv[index + 1] if index + 1 < len(argv) else "")
         if not value:
             continue
-        if Path(value).expanduser() != wanted:
+        if _resolved(value) != wanted:
             return (
                 f"el comando del motor fija su propio home ({name} {value}) y no puedo garantizar "
                 f"que use GS_DOT_ENGINE_HOME ({wanted}). Quitá ese flag: el daemon le pasa el home privado."
             )
     return None
+
+
+def _resolved(path: str) -> Path:
+    """The path as the OS resolves it (``.``/``..``, relative segments and symlinks included)."""
+    try:
+        return Path(path).expanduser().resolve()
+    except OSError:  # a symlink loop or an unreadable parent: compare it as written
+        return Path(path).expanduser()
 
 
 __all__ = [

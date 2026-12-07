@@ -137,13 +137,28 @@ def test_wrong_file_permissions_are_fixed_when_the_file_is_ours(tmp_path, caplog
     assert any("0600" in record.getMessage() for record in caplog.records)
 
 
-def test_wrong_directory_permissions_are_fixed(tmp_path):
+def test_a_fresh_key_directory_is_private_from_the_start_without_a_warning(tmp_path, caplog):
+    """No "had mode 0775" warning on a first start (N2): 0700 from mkdir on."""
+    path = tmp_path / "cfg" / "token"
+
+    with caplog.at_level(logging.WARNING):
+        auth.load_or_create_key(path)
+
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    assert not [record for record in caplog.records if "mode" in record.getMessage()]
+
+
+def test_wrong_directory_permissions_are_fixed(tmp_path, caplog):
     directory = tmp_path / "cfg"
     directory.mkdir(mode=0o755)
 
-    auth.load_or_create_key(directory / "token")
+    with caplog.at_level(logging.WARNING):
+        auth.load_or_create_key(directory / "token")
 
     assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+    # Only a directory that already existed and was looser is worth a warning.
+    warning = [record.getMessage() for record in caplog.records if "mode" in record.getMessage()]
+    assert warning and "0755" in warning[0] and "0700" in warning[0]
 
 
 def test_an_existing_config_dir_is_re_tightened_to_0700(tmp_path):

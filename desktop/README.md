@@ -74,6 +74,42 @@ No hay UI para esto: se edita `settings.json` en la carpeta de datos de la app
 Si configurás `daemonUrl`, la app **nunca arranca un daemon propio**: se conecta al que ya está escuchando (por ejemplo
 el de un contenedor con el puerto publicado) y verifica su clave antes de dar permisos.
 
+### Adjuntarse a un daemon en Docker
+
+El contenedor de `docker compose` (ver el README principal, «Docker») es un daemon más: la app no arranca uno propio y
+verifica su clave contra él. La clave del contenedor vive en `${GS_DOT_DATA_DIR:-<repo>/data}/config/token` —archivo
+`0600` dentro de un directorio `0700`, propiedad de tu usuario; adentro lo escribe el daemon como uid 1000— y el
+launcher lo crea así antes de arrancar el contenedor.
+
+Con `settings.json` (`~/.config/gs-dot-desktop/settings.json`):
+
+```json
+{
+  "shortcut": "Control+Alt+Space",
+  "daemonUrl": "http://127.0.0.1:4318",
+  "tokenFile": "<repo>/data/config/token"
+}
+```
+
+O con variables de entorno, sin tocar el archivo:
+
+```sh
+cd desktop
+GS_DOT_URL=http://127.0.0.1:4318 GS_DOT_TOKEN_FILE=<repo>/data/config/token npm start
+```
+
+O todo junto con el launcher, que crea el directorio de la clave, arranca el contenedor y abre la app ya adjuntada:
+
+```sh
+scripts/gs-dot.sh docker open        # `docker open gpu` para el perfil CUDA
+```
+
+- Si cambiás el puerto publicado (`GS_DOT_PUBLISHED_PORT=4430 scripts/gs-dot.sh docker up`), usá ese mismo puerto en
+  `daemonUrl`: el launcher agrega ese origen a `GS_DOT_ALLOWED_ORIGINS` y el daemon lo acepta (a mano, agregalo vos).
+- En este modo la app **no** detiene el contenedor al salir: sólo mata el daemon que arrancó ella misma.
+- La defensa extra de `/proc` no puede ver el socket que publica `docker-proxy` (corre como root), así que decide la
+  prueba HMAC de la clave; el selftest lo informa como «el que escucha no se ve en /proc».
+
 ## Daemon
 
 Al arrancar, la app:

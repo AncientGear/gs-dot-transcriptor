@@ -74,8 +74,14 @@ def _current_uid() -> int | None:
 
 
 def _private_dir(directory: Path) -> None:
-    """Create the key's directory private, re-tightening an existing one of ours."""
-    directory.mkdir(parents=True, exist_ok=True)
+    """Create the key's directory private from the start, re-tightening one of ours.
+
+    ``mkdir`` gets ``0o700`` up front, so a fresh install never logs the
+    "had mode 0775" warning; only a directory that already existed and was
+    looser is re-tightened (and worth the warning).
+    """
+    existed = directory.exists()
+    directory.mkdir(parents=True, exist_ok=True, mode=DIR_MODE)
     me = _current_uid()
     if me is None:
         return
@@ -93,7 +99,8 @@ def _private_dir(directory: Path) -> None:
             raise AccessKeyError(
                 f"the access key directory {directory} has mode {mode:04o} and cannot be fixed: {exc}"
             ) from exc
-        log.warning("access key directory %s had mode %04o; set it to 0700", directory, mode)
+        if existed:
+            log.warning("access key directory %s had mode %04o; set it to 0700", directory, mode)
 
 
 def _read(path: Path) -> str:

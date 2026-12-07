@@ -154,14 +154,52 @@ def test_an_engine_that_pins_its_own_home_is_a_conflict(tmp_path):
         ["pi", f"--agent-dir={other}", "--"],
         ["gentle-shell", "--home", str(other)],
         ["node", "cli.js", "--agent-dir", str(other)],
+        # After the wrapper's `--` the flag still reaches the engine (L8 carry-over):
+        # `gentle-shell -- --agent-dir /other` runs Pi with that other home.
+        ["gentle-shell", "--", "--home", str(other)],
+        ["gentle-shell", "--", "--agent-dir", str(other)],
+        ["gentle-shell", "--", f"--agent-dir={other}"],
     ):
         assert home_conflict(command, str(home)), command
     # The same home, no flag at all, or no private home: nothing to refuse.
     assert home_conflict(["pi", "--agent-dir", str(home), "--"], str(home)) is None
     assert home_conflict(["node", "cli.js"], str(home)) is None
     assert home_conflict(["pi", "--agent-dir", str(other)], None) is None
-    # A flag after the wrapper's `--` is a message for the engine, not a home.
-    assert home_conflict(["gentle-shell", "--", "--home", str(other)], str(home)) is None
+
+
+def test_another_spelling_of_the_same_home_is_not_a_conflict(tmp_path, monkeypatch):
+    """A relative path or a symlink to the private home is the same home (L8 carry-over)."""
+    home = tmp_path / "engine"
+    home.mkdir()
+    link = tmp_path / "engine-link"
+    link.symlink_to(home, target_is_directory=True)
+    monkeypatch.chdir(tmp_path)
+
+    for command in (
+        ["pi", "--agent-dir", "engine", "--"],
+        ["pi", "--agent-dir", "./engine/", "--"],
+        ["pi", "--agent-dir", str(link), "--"],
+        ["pi", "--agent-dir", "engine-link"],
+        ["gentle-shell", "--", "--home", str(link)],
+    ):
+        assert home_conflict(command, str(home)) is None, command
+
+    # A genuinely different home is still refused, however it is spelled.
+    (tmp_path / "other").mkdir()
+    assert home_conflict(["pi", "--agent-dir", "other"], str(home))
+
+
+async def test_an_engine_pinning_another_home_after_the_wrapper_refuses_to_start(tmp_path, monkeypatch):
+    """`TRANSLATOR_CMD="gentle-shell -- --agent-dir <other>"` is refused, not silently ignored."""
+    other = tmp_path / "other"
+    monkeypatch.chdir(tmp_path)
+    translator = create_translator(
+        _settings(GS_DOT_ENGINE_HOME=str(tmp_path / "engine"), TRANSLATOR_CMD=f"gentle-shell -- --agent-dir {other}")
+    )
+    with pytest.raises(TranslationError) as refused:
+        await translator.start()
+    assert "GS_DOT_ENGINE_HOME" in str(refused.value)
+    assert translator._proc is None  # nothing was spawned
 
 
 async def test_an_engine_pinning_another_home_refuses_to_start_with_a_clear_status(tmp_path):

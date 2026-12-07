@@ -4,5 +4,11 @@
 .atl
 **/__pycache__
 **/.pytest_cache
+**/node_modules
 backend/tests
 scripts
+# The daemon data dir (access key, settings) and the Electron app never belong
+# in the image.
+data
+desktop
+odd

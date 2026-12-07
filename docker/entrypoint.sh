@@ -1,23 +1,33 @@
 #!/bin/sh
-# Seed the engine's sign-ins from the host, then start the server.
+# Start the daemon in portable (Docker) mode.
 #
-# The host auth.json is mounted read-only at /run/secrets/pi-auth.json. We copy
-# it into the container home so Pi can refresh OAuth tokens there without ever
-# writing to your host file. A newer host file replaces the container copy.
+# No host credentials are copied or mounted: the engine home lives inside the
+# gs-dot-home volume and its sign-ins are created from the dot's «Cuentas» view
+# (Pi's ModelRuntime writes the same auth.json the RPC engine reads). The access
+# key and the daemon settings live in the bind-mounted config dir, which the
+# host launcher creates with 0700.
 set -eu
 
-AGENT_HOME="${HOME}/.gentle-shell/agent"
-mkdir -p "$AGENT_HOME"
-chmod 700 "${HOME}/.gentle-shell" "$AGENT_HOME"
+ENGINE_HOME="${GS_DOT_ENGINE_HOME:-${HOME}/.gentle-shell/agent}"
+CONFIG_DIR="${GS_DOT_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME}/.config}/gs-dot}"
 
-if [ -f /run/secrets/pi-auth.json ]; then
-	if [ ! -f "$AGENT_HOME/auth.json" ] || [ /run/secrets/pi-auth.json -nt "$AGENT_HOME/auth.json" ]; then
-		cp /run/secrets/pi-auth.json "$AGENT_HOME/auth.json"
-		chmod 600 "$AGENT_HOME/auth.json"
-		echo "gs-dot: copied engine sign-ins from the host"
-	fi
-elif [ "${TRANSLATOR:-pi}" = "pi" ] && [ ! -f "$AGENT_HOME/auth.json" ]; then
-	echo "gs-dot: warning: no engine sign-ins (mount your auth.json, see README); translation will fail" >&2
+# The engine home holds auth.json and the downloaded models: private, like Pi's own.
+mkdir -p "$ENGINE_HOME"
+chmod 700 "${HOME}/.gentle-shell" "$ENGINE_HOME" 2>/dev/null || true
+
+# The daemon creates the key and settings here (0700 / 0600). It is a host bind
+# mount: if the host user and the container user differ, say how to fix it
+# instead of failing later with an opaque permission error.
+mkdir -p "$CONFIG_DIR"
+if [ ! -w "$CONFIG_DIR" ]; then
+	echo "gs-dot: error: no puedo escribir ${CONFIG_DIR} como uid $(id -u)." >&2
+	echo "gs-dot: creálo con tu usuario y modo 0700: scripts/gs-dot.sh docker up lo hace." >&2
+	echo "gs-dot: si tu uid no es el del contenedor, compilá con GS_DOT_UID=\$(id -u) docker compose build." >&2
+	exit 1
+fi
+
+if [ ! -s "${ENGINE_HOME}/auth.json" ]; then
+	echo "gs-dot: sin cuentas del motor todavía: firmá desde ⚙ → Cuentas dentro del dot (API key)." >&2
 fi
 
 exec python -m app.main

@@ -152,35 +152,70 @@ ofrece **Iniciar sesión** (OAuth, con enlace de autorización o código de disp
 - **Requisito:** el ayudante necesita Node 22+ y el SDK de Pi (se instala con `cd auth-helper && npm install`, o se
   apunta `GS_DOT_PI_SDK` a un paquete ya instalado). Si falta, la pestaña dice qué hacer en vez de fallar en silencio.
 
-## Docker (modo servidor, opcional)
+## Docker (modo portable, opcional)
 
-Para correrlo en un servidor:
+El contenedor **es dueño de su propio home y de sus cuentas**: no se monta ni se copia el `auth.json` del host. Se firma
+**dentro** del dot (⚙ → Cuentas, con API key) y todo queda en un volumen.
 
 ```sh
-PI_AUTH_FILE=~/.gentle-shell/agent/auth.json docker compose up -d --build
-# la clave del contenedor (la crea él, la reutiliza siempre):
-docker compose exec gs-dot cat /home/app/.config/gs-dot/token
-# http://localhost:4318/#token=<clave> en el navegador
+scripts/gs-dot.sh docker up        # crea ./data/config (0700), compila y arranca; espera /health
+scripts/gs-dot.sh docker open      # abre la app de escritorio conectada al contenedor
+scripts/gs-dot.sh docker logs      # sigue los logs (nunca llevan la clave)
+scripts/gs-dot.sh docker down      # detiene; el volumen y ./data se conservan
 ```
 
-- El contenedor monta tu `auth.json` en solo lectura y lo copia adentro.
-- Usá un proveedor con **API key**: los tokens OAuth rotan en el host y la copia del contenedor queda invalidada (`invalidated oauth token`).
-- `claude-bridge` **no** funciona en Docker: necesita Claude Code y tu login del host. Para eso está el modo host.
-- `GS_DOT_ENGINE_HOME` ya le da al daemon un home propio para firmar cuentas adentro (ver [Cuentas](#cuentas));
-  montar tu `auth.json` deja de ser necesario en cuanto la imagen use ese modo.
-- La imagen usa CPU para Whisper.
-- El audio del sistema en Docker no existe: el contenedor no ve tu PipeWire.
-- La app de escritorio puede conectarse a un daemon que no arrancó ella (por ejemplo el del contenedor con el puerto
-  publicado): `daemonUrl` + `tokenFile` en `~/.config/gs-dot-desktop/settings.json`, o `GS_DOT_URL` /
-  `GS_DOT_TOKEN_FILE`. En ese modo nunca levanta un daemon propio y verifica la clave del otro antes de dar micrófono
-  o pantalla.
+A mano es lo mismo, con el directorio ya creado (`mkdir -m 700 -p data/config`; si no existe, Compose se niega a
+arrancar en vez de crearlo como root):
+
+```sh
+docker compose up -d --build                 # CPU
+# http://127.0.0.1:4318/#token=$(cat data/config/token)
+docker compose --profile gpu up -d --build gs-dot-gpu   # GPU (ver abajo)
+docker compose down --volumes                # borra también home, cuentas y modelos
+```
+
+- **Imagen:** daemon + Whisper (CPU por defecto) + el motor Pi + el ayudante de Cuentas + la web, todo en un usuario sin
+  privilegios (`app`, uid 1000 por defecto). El launcher compila con **tu** uid (`GS_DOT_UID`), así el directorio de
+  configuración montado desde el host es escribible adentro.
+- **El motor es `pi` a secas** (`TRANSLATOR_CMD=pi`), no `gentle-shell`: traducir es una llamada al modelo, y en un home
+  vacío `pi` contesta el `get_state` del handshake RPC en ~0,3 s; el envoltorio `gentle-shell` tarda ~10 s y en el
+  primer arranque intenta instalar sus paquetes companion dentro del prefijo global de npm, que falla con `EACCES`
+  porque el contenedor no es root. Su home es `GS_DOT_ENGINE_HOME=/home/app/.gentle-shell/agent`.
+- **Qué persiste:** el volumen `gs-dot-home` → home del motor (`auth.json`, `models.json`), modelos de Whisper y caché
+  de Hugging Face; y un **bind mount** `${GS_DOT_DATA_DIR:-./data}/config` → `/home/app/.config/gs-dot` con la clave de
+  acceso (`token`, `0600`) y `settings.json`, en un directorio `0700` **tuyo** (uid 1000): es lo que la app de
+  escritorio lee para adjuntarse. Ninguno de los dos lleva credenciales a la imagen (`.dockerignore` excluye `data/`).
+- **Puerto:** se publica sólo en `127.0.0.1` (`GS_DOT_PUBLISHED_PORT`, por defecto `4318`), porque el navegador sólo da
+  micrófono y captura de pantalla en un contexto seguro y `localhost` lo es. Dentro el daemon escucha en `0.0.0.0`
+  (`GS_DOT_HOST`). Si cambiás el puerto publicado, ese origen tiene que estar en la lista: el launcher lo agrega solo;
+  a mano, poné `GS_DOT_ALLOWED_ORIGINS=http://127.0.0.1:<puerto>`.
+- **Remoto/HTTPS:** terminá TLS en tu proxy y agregá el origen público a `GS_DOT_ALLOWED_ORIGINS` (por ejemplo
+  `https://gs-dot.example.com`, lista JSON o separada por comas); publicá el puerto en 127.0.0.1 y dejá que el proxy
+  hable con él. La clave **nunca** entra en los logs del contenedor: la imagen fija `GS_DOT_VPS=1` y el daemon además
+  detecta Docker, así que sólo registra la ruta del archivo; la URL con `#token=` la imprime el launcher en **tu**
+  terminal.
+- **Cuentas dentro del contenedor:** el ayudante de Cuentas usa el SDK de Pi que ya está en la imagen
+  (`GS_DOT_PI_SDK=/usr/local/lib/node_modules/@earendil-works/pi-coding-agent`, la misma versión que envuelve
+  `gentle-shell`), así que no hace falta `npm install` ni un segundo `node_modules`.
+- **Claude:** sólo con una **API key de Anthropic**; su OAuth de suscripción no se ofrece desde el dot (igual que en
+  Gentle Dot). `claude-bridge` **no** funciona en Docker: necesita Claude Code y tu login del host, así que eso es modo
+  host (`scripts/gs-dot.sh`).
+- **GPU (opcional):** el perfil `gpu` usa la misma imagen más las librerías CUDA de pip (`nvidia-cublas-cu12`,
+  `nvidia-cudnn-cu12`) y `gpus: all`, con `WHISPER_DEVICE=cuda`. Requiere drivers NVIDIA y
+  [nvidia-container-toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
+  en el host (`docker info` tiene que listar un runtime `nvidia`). Corré **uno de los dos**: publican el mismo puerto y
+  comparten el mismo volumen.
+- **Audio del sistema:** en Docker no existe (el contenedor no ve tu PipeWire). El micrófono llega por el navegador o
+  por la app de escritorio del host.
+- **App de escritorio:** puede adjuntarse al contenedor (nunca arranca un daemon propio en ese modo): ver
+  [desktop/README.md](desktop/README.md).
 
 ## Desarrollo
 
 ```sh
 scripts/gs-dot.sh setup
 .venv/bin/pip install -r backend/requirements-dev.txt
-cd backend && ../.venv/bin/pytest -q       # 133 tests: streaming, sesión, ajustes, API, clave de acceso, Cuentas y RPC con un Pi falso
+cd backend && ../.venv/bin/pytest -q       # 148 tests: streaming, sesión, ajustes, API, clave de acceso, Cuentas y RPC con un Pi falso
 
 cd ../auth-helper && npm install && node --test   # 14 tests del ayudante de Cuentas (ModelRuntime falso, sin red)
 
