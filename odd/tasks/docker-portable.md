@@ -30,7 +30,7 @@ and the Electron overlay can attach to a daemon running in Docker. Builds on odd
 
 | ID | Specs | Route | Commit |
 | :-- | :-- | :-- | :-- |
-| T1 | S2, S5 | writer: access key in daemon + web + Electron (replace /proc trust with key proof), tests | 350e49e + fix (L4, L5) |
+| T1 | S2, S5 | writer: access key in daemon + web + Electron (replace /proc trust with key proof), tests | 350e49e, 954fc83, 3e5fea8 (L4–L6) |
 | T2 | S3, S5 | writer after T1: Node sign-in helper over ModelRuntime, auth protocol, «Cuentas» view, engine restart | — |
 | T3 | S4, S1 | writer after T2: Dockerfile/compose (volume, CPU + GPU profile), Electron attach-to-Docker config, docs | — |
 
@@ -59,3 +59,10 @@ and the Electron overlay can attach to a daemon running in Docker. Builds on odd
   reachable elsewhere remains a documented residual risk. The startup URL with the key is printed with print() to
   stdout only when stdout is a TTY and not in a container; logging only ever carries the key file path ("never
   logged in full" = never through logging).
+- **L6** (T1 closed): independent re-verification at 954fc83 → S2 met, S5 met, F1–F4/R3-002/R3-003 fixed; advisory N1
+  (panel loaded on proof.ok while local defence said no). Native review review-6b09ad1ed9509b9c found R1-001 (browser
+  tray action used the cached key), R1-002/R4-002 (proof.ok vs combined trust; cached gate on grants), R3-001/R4-001
+  (os.getuid on Windows), R3-002 (key in error messages) → corrected in 3e5fea8 (verifyKey returns the combined ok,
+  every grant takes a fresh proof, browser opening re-verifies, all logs pass redactToken, POSIX-only uid checks);
+  targeted validator approved; authority burned. Follow-ups: R3-003 path-prefixed daemonUrl for /auth/proof, R3-004
+  stdout/in-container assertion missing in the never-prints test, N2 mkdir default mode warning.
