@@ -183,7 +183,7 @@ docker compose down --volumes                # borra también home, cuentas y mo
   porque el contenedor no es root. Su home es `GS_DOT_ENGINE_HOME=/home/app/.gentle-shell/agent`.
 - **Qué persiste:** el volumen `gs-dot-home` → home del motor (`auth.json`, `models.json`), modelos de Whisper y caché
   de Hugging Face; y un **bind mount** `${GS_DOT_DATA_DIR:-./data}/config` → `/home/app/.config/gs-dot` con la clave de
-  acceso (`token`, `0600`) y `settings.json`, en un directorio `0700` **tuyo** (uid 1000): es lo que la app de
+  acceso (`token`, `0600`) y `settings.json`, en un directorio `0700` **tuyo** (tu uid, que el launcher pasa como `GS_DOT_UID`): es lo que la app de
   escritorio lee para adjuntarse. Ninguno de los dos lleva credenciales a la imagen (`.dockerignore` excluye `data/`).
 - **Puerto:** se publica sólo en `127.0.0.1` (`GS_DOT_PUBLISHED_PORT`, por defecto `4318`), porque el navegador sólo da
   micrófono y captura de pantalla en un contexto seguro y `localhost` lo es. Dentro el daemon escucha en `0.0.0.0`

@@ -137,8 +137,11 @@ wait_health() {
 }
 
 show_url() {
-	if [ -r "$TOKEN_FILE" ]; then
+	# The key-bearing URL only goes to an interactive terminal, never to a pipe or file.
+	if [ -r "$TOKEN_FILE" ] && [ -t 1 ]; then
 		echo "gs-dot: abrí http://127.0.0.1:${DOCKER_PORT}/#token=$(cat "$TOKEN_FILE")"
+	elif [ -r "$TOKEN_FILE" ]; then
+		echo "gs-dot: abrí http://127.0.0.1:${DOCKER_PORT}/#token=<clave en $TOKEN_FILE>"
 	else
 		echo "gs-dot: la clave va a estar en $TOKEN_FILE cuando el daemon la cree"
 	fi

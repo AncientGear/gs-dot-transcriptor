@@ -78,7 +78,7 @@ el de un contenedor con el puerto publicado) y verifica su clave antes de dar pe
 
 El contenedor de `docker compose` (ver el README principal, «Docker») es un daemon más: la app no arranca uno propio y
 verifica su clave contra él. La clave del contenedor vive en `${GS_DOT_DATA_DIR:-<repo>/data}/config/token` —archivo
-`0600` dentro de un directorio `0700`, propiedad de tu usuario; adentro lo escribe el daemon como uid 1000— y el
+`0600` dentro de un directorio `0700`, propiedad de tu usuario; adentro lo escribe el daemon con tu uid (`GS_DOT_UID`, 1000 por defecto)— y el
 launcher lo crea así antes de arrancar el contenedor.
 
 Con `settings.json` (`~/.config/gs-dot-desktop/settings.json`):

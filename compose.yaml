@@ -82,8 +82,8 @@ services:
 
   # Optional GPU: same image plus pip CUDA libs, CPU omitted. Run *one* of the two
   # (they publish the same port and share the same volumes):
-  #   docker compose --profile gpu up -d --build
-  #   -> start only the GPU service: docker compose --profile gpu up -d gs-dot-gpu
+  #   docker compose --profile gpu up -d --build gs-dot-gpu   (name the service:
+  #   without it both services start and the second one cannot bind the port)
   # Requires NVIDIA drivers + nvidia-container-toolkit on the host (`docker info`
   # lists an `nvidia` runtime); this is not exercised on a runc-only Docker.
   gs-dot-gpu:
