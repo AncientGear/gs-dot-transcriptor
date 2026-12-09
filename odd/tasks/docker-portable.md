@@ -32,7 +32,7 @@ and the Electron overlay can attach to a daemon running in Docker. Builds on odd
 | :-- | :-- | :-- | :-- |
 | T1 | S2, S5 | writer: access key in daemon + web + Electron (replace /proc trust with key proof), tests | 350e49e, 954fc83, 3e5fea8 (L4–L6) |
 | T2 | S3, S5 | writer after T1: Node sign-in helper over ModelRuntime, auth protocol, «Cuentas» view, engine restart | 4fc94b0, correction, 992be67 (L7, L8) |
-| T3 | S4, S1 | writer after T2: Dockerfile/compose (volume, CPU + GPU profile), Electron attach-to-Docker config, docs | — |
+| T3 | S4, S1 | writer after T2: Dockerfile/compose (volume, CPU + GPU profile), Electron attach-to-Docker config, docs | 082a163, b88092e (L9) |
 
 ## Log
 
@@ -82,3 +82,12 @@ and the Electron overlay can attach to a daemon running in Docker. Builds on odd
   Native review review-152bec4ca1140769 approved, authority burned. Carried into T3: home_conflict does not scan after
   `--` (gentle-shell -- --agent-dir /other slips through) and compares unresolved paths (relative/symlink false
   refusal). auth.json mode in the temp home seen as -rw------- (guard blocked a direct stat).
+- **L9** (T3): writer ran the image live (build 2m31s, /health, 401/200, key 0600 and absent from docker logs, CPU
+  Whisper, ws_smoke transcription, fake-key sign-in in the volume home → 41 openai models, Electron attach selftest
+  ok). Engine in the container is plain `pi` (gentle-shell on a fresh home took 10 s and hit EACCES installing
+  companions). Independent verification (082a163): S5 met; S4/S1 unverified live — image build failed in the
+  verifier's isolated HOME on Docker's `pass` credential helper (environment, not code); static checks passed.
+  Finding: launcher printed the `#token=` URL to stdout even when redirected → fixed in b88092e (tty only; RED:
+  redirected file had the key, GREEN: 0). Also GPU compose comment names the service, uid docs. Native review
+  review-52dd10b12c70d61f blocked: reviewer model opencode-go returned 401 api_key_expired (user must renew the key).
+  GPU profile not runnable here (no nvidia runtime).
