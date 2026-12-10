@@ -100,3 +100,14 @@ and the Electron overlay can attach to a daemon running in Docker. Builds on odd
   signed-in provider, no Whisper re-download; Electron attach selftest ok (proof verified, local /proc defence
   not visible as expected, camera denied, navigation and popups blocked); cleanup left no containers or volumes.
   Not independent proof; GPU profile still unexercised; native review still blocked on the expired opencode-go key.
+- **L11** (T3 closed): with the renewed opencode-go key, native review review-719d73901e2f67fb found R4-001 (GPU stage
+  pip path; RED: build failed "No such file … requirements-gpu.txt") → fixed in ae85f94 (GREEN: gpu target builds in
+  10 min, CUDA libs import; still not run on a GPU here). The user's panel lost its key after a fresh page load →
+  e01ef7e: the desktop panel asks the shell (preload requestKey) to re-prove the daemon and reload with #token=, and
+  the web takes a key from a hashchange (verified with the real Electron app on a side port). The range changed scope
+  → user authorized recover to review-4c0f9c82246ed188, which found R4-001 (auto-attach ignored GS_DOT_URL and could
+  not fall back) → fixed in 9c0d76b (three branches checked with stub docker/curl/npm); targeted validator approved,
+  authority burned. Follow-ups: GS_DOT_ALLOWED_ORIGINS JSON list broken by the launcher's comma append; RuntimeError
+  on a symlink loop in engine_home; docker logs/down require full prepare; entrypoint chmod error silenced.
+  Independent live verification of S4/S1 not obtained (verifier's isolated HOME cannot use Docker's credential
+  helper); parent-run live checks in L10 passed.
