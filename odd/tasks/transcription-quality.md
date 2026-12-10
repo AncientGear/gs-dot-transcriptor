@@ -41,3 +41,9 @@ than the same model on whole utterances. Fix the pipeline, keep Whisper `small` 
   WER: lowercase, punctuation stripped (keep áéíóúüñ), word Levenshtein.
 - **L3** (decision): keep `small`; two passes (final whole-utterance beam5 replaces the line) + anti-hallucination
   filters; bigger models make streaming worse on this GPU, so no Whisper model picker for now.
+- **L4** (T1 result, 6b52342): two passes + anti-hallucination + VAD tail fixes (two pre-existing VAD bugs truncated
+  every utterance's end) + scripts/bench_stream.py. 178 tests. Benchmark small: EN streaming WER 27.3–36.4 % → 0.0 %;
+  ES 30.8 % → 27.8–33.3 % (offline 25.8 %, run-to-run variance ~±3 points); lag EN mean 1.24–1.48 → 2.36–2.68 s,
+  ES mean 1.74 → 2.30–2.75 s, ES max 4.0 → 4.9–8.6 s (final pass of a long line queues behind the window). S5 lag target
+  (≤ ~1 s growth) met on ES mean, slightly exceeded on EN mean (+1.1–1.4 s) and on ES worst case. Behaviour change for
+  review: commas/colons/ellipsis no longer close a line (only . ? !). medium still too slow in streaming (5.7 s mean).
