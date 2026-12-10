@@ -599,3 +599,35 @@ async def test_lines_closed_together_do_not_share_audio():
     assert first["samples"] <= int(0.8 * SAMPLE_RATE)  # never past "dos." start
     assert second["samples"] >= int(0.6 * SAMPLE_RATE)  # "dos." keeps its own first word
     assert [m["text"] for m in of_type(sent, "segment")] == ["Uno.", "Dos."]
+
+
+class FailingOnceFinalSTT(ScriptedSTT):
+    def transcribe_final(self, audio, *, language=None, initial_prompt=None):
+        if not self.final_calls:
+            self.final_calls.append({"language": language, "prompt": initial_prompt, "samples": len(audio)})
+            raise RuntimeError("transient CUDA error")
+        return super().transcribe_final(audio, language=language, initial_prompt=initial_prompt)
+
+
+async def test_a_kept_first_pass_still_becomes_context_for_the_next_line():
+    """Validator regression: a first-pass fallback counts as heard text and prompt context."""
+    stt = FailingOnceFinalSTT(
+        [
+            [("uno.", 0.0, 0.6)],
+            [("uno.", 0.0, 0.6), ("dos.", 0.8, 1.4)],
+            [("dos.", 0.0, 0.6)],
+        ],
+        language="es",
+        finals=["Dos."],
+    )
+    session, sent, _ = make_session(stt=stt)
+    await session.handle_control({"type": "start", "targetLang": "en", "sourceLang": "auto"})
+    for expected in (1, 2, 3):
+        session.handle_audio(tone(1.2))
+        await until(lambda: stt.passes == expected)
+    await until(lambda: len(stt.final_calls) == 2)
+    await session.stop()
+    await session.close()
+
+    assert [m["text"] for m in of_type(sent, "segment")] == ["uno.", "Dos."]
+    assert stt.final_calls[1]["prompt"] == "uno."  # the kept line is the next line's context

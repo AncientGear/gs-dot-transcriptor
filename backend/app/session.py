@@ -371,6 +371,12 @@ class ListeningSession:
                 log.warning("final pass failed for line %d, keeping the first pass: %s", line.id, exc)
                 final = None
             text = pick_text(final=final, first=line.text)
+            if final is None and text:
+                # The first pass stands (error, over-window or noisy second pass): its audio
+                # still counts as heard and its text as context, or the next line's final
+                # pass would re-hear this tail and lose the prompt.
+                self._heard_until = max(self._heard_until, min(line.end + FINAL_END_PAD_S, limit_end))
+                self._finals.append(text)
             if not text:
                 log.debug("line %d dropped, no usable text (%r)", line.id, line.text)
                 continue
