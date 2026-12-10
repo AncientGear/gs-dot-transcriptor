@@ -154,13 +154,28 @@ docker_up() {
 	show_url
 }
 
-docker_open() {
-	compose_profile "${1:-}"
-	compose ${PROFILE[@]+"${PROFILE[@]}"} up -d "${SERVICE[@]}" # no rebuild: fast when it is already built
-	wait_health
+# Open the desktop app attached to the local container: one place, always after /health.
+attach_desktop() {
+	wait_health || exit 1
 	setup_desktop
 	cd "$ROOT/desktop"
 	GS_DOT_URL="http://127.0.0.1:${DOCKER_PORT}" GS_DOT_TOKEN_FILE="$TOKEN_FILE" exec npm start
+}
+
+docker_open() {
+	compose_profile "${1:-}"
+	compose ${PROFILE[@]+"${PROFILE[@]}"} up -d "${SERVICE[@]}" # no rebuild: fast when it is already built
+	attach_desktop
+}
+
+# Host `open` attaches to a running local container only when the user did not
+# choose a daemon (GS_DOT_URL) and the Docker side can be prepared; otherwise it
+# keeps the host path.
+docker_attach_wanted() {
+	[ -z "${GS_DOT_URL:-}" ] || return 1
+	command -v docker >/dev/null 2>&1 || return 1
+	compose ps --status running -q 2>/dev/null | grep -q . || return 1
+	(prepare_docker) >/dev/null 2>&1
 }
 
 case "$cmd" in
@@ -172,12 +187,10 @@ case "$cmd" in
 	open)
 		# The Docker daemon already running? Attach to it with its own key instead of
 		# failing on the host key file (the container's key lives in $DATA_DIR/config).
-		if command -v docker >/dev/null 2>&1 && compose ps --status running -q 2>/dev/null | grep -q .; then
-			echo "gs-dot: el daemon de Docker ya está corriendo; me conecto a él"
+		if docker_attach_wanted; then
+			echo "gs-dot: el daemon de Docker ya está corriendo; me conecto a él (GS_DOT_URL elige otro daemon)"
 			prepare_docker
-			setup_desktop
-			cd "$ROOT/desktop"
-			GS_DOT_URL="http://127.0.0.1:${DOCKER_PORT}" GS_DOT_TOKEN_FILE="$TOKEN_FILE" exec npm start
+			attach_desktop
 		fi
 		setup_python
 		setup_desktop
