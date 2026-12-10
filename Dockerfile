@@ -76,6 +76,8 @@ ENTRYPOINT ["tini", "--", "gs-dot-entrypoint"]
 # them with ctypes, so LD_LIBRARY_PATH stays untouched.
 FROM runtime AS gpu
 USER root
-RUN pip install --no-cache-dir -r backend/requirements-gpu.txt
+# Absolute paths: the runtime stage ends with WORKDIR /app/backend and does not ship this file.
+COPY backend/requirements-gpu.txt /tmp/requirements-gpu.txt
+RUN pip install --no-cache-dir -r /tmp/requirements-gpu.txt && rm /tmp/requirements-gpu.txt
 USER app
 ENV WHISPER_DEVICE=cuda
