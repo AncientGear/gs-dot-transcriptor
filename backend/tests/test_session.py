@@ -3,6 +3,7 @@
 import asyncio
 
 import numpy as np
+import pytest
 
 from app.config import Settings
 from app.segmenter import SAMPLE_RATE
@@ -12,16 +13,25 @@ from app.stt.base import Transcript
 
 
 class ScriptedSTT:
-    """Hands out one scripted hypothesis per pass; empty once the script runs out."""
+    """Scripted hypotheses: one per live pass and one per final pass (S2).
+
+    ``finals`` is consumed by ``transcribe_final``; empty entries (or running
+    out) mean "the second pass produced nothing", which must fall back to the
+    first-pass text. ``metrics`` is merged into every live hypothesis, so a test
+    can hand the session whisper's no-speech / logprob / compression signals.
+    """
 
     name = "scripted"
 
-    def __init__(self, hypotheses=None, language="en"):
+    def __init__(self, hypotheses=None, language="en", finals=None, metrics=None):
         self._script = [[Word(text=t, start=s, end=e) for t, s, e in h] for h in (hypotheses or [])]
+        self._finals = list(finals or [])
+        self.metrics = dict(metrics or {})
         self.language = language
         self.passes = 0
         self.languages = []
         self.prompts = []
+        self.final_calls = []
 
     def load(self):
         pass
@@ -31,7 +41,16 @@ class ScriptedSTT:
         self.languages.append(language)
         self.prompts.append(initial_prompt)
         words = self._script.pop(0) if self._script else []
-        return Transcript(text=" ".join(w.text for w in words), language=self.language, words=list(words))
+        return Transcript(
+            text=" ".join(w.text for w in words), language=self.language, words=list(words), **self.metrics
+        )
+
+    def transcribe_final(self, audio, *, language=None, initial_prompt=None):
+        self.final_calls.append({"language": language, "prompt": initial_prompt, "samples": len(audio)})
+        scripted = self._finals.pop(0) if self._finals else ""
+        if isinstance(scripted, Transcript):
+            return scripted
+        return Transcript(text=scripted, language=language or self.language)
 
 
 class FakeTranslator:
@@ -67,7 +86,7 @@ async def until(predicate, timeout: float = 3.0) -> None:
             await asyncio.sleep(0.005)
 
 
-def make_session(*, stt=None, translator=None, stt_status=lambda: "ready"):
+def make_session(*, stt=None, translator=None, stt_status=lambda: "ready", settings=None):
     sent = []
 
     async def send(msg):
@@ -76,7 +95,7 @@ def make_session(*, stt=None, translator=None, stt_status=lambda: "ready"):
     stt = stt if stt is not None else ScriptedSTT()
     tr = translator if translator is not None else FakeTranslator()
     session = ListeningSession(
-        settings=Settings(),
+        settings=settings if settings is not None else Settings(),
         stt=stt,
         translator=tr,
         send=send,
@@ -136,13 +155,13 @@ async def test_partial_streams_before_the_segment_is_committed():
     )
     session, sent, _ = make_session(stt=stt)
     await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
-    session.handle_audio(tone(0.7))
+    session.handle_audio(tone(1.2))
     await until(lambda: stt.passes == 1)
     first = of_type(sent, "partial")[0]
     assert first["text"] == "Hola mundo." and first["stable"] == "" and first["id"] == 1
     assert of_type(sent, "segment") == []
 
-    session.handle_audio(tone(0.7))
+    session.handle_audio(tone(1.2))
     await until(lambda: of_type(sent, "segment"))
     kinds = [m["type"] for m in sent if m["type"] in ("partial", "segment")]
     assert kinds.index("partial") < kinds.index("segment")
@@ -162,9 +181,9 @@ async def test_partial_carries_the_stable_prefix_of_the_open_line():
     )
     session, sent, _ = make_session(stt=stt)
     await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
-    session.handle_audio(tone(0.7))
+    session.handle_audio(tone(1.2))
     await until(lambda: stt.passes == 1)
-    session.handle_audio(tone(0.7))
+    session.handle_audio(tone(1.2))
     await until(lambda: stt.passes == 2)
     await until(lambda: any(m.get("stable") == "one two" for m in of_type(sent, "partial")))
     last = of_type(sent, "partial")[-1]
@@ -187,7 +206,7 @@ async def test_lines_committed_during_a_slow_translation_are_coalesced():
     session, sent, _ = make_session(stt=stt, translator=tr)
     await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
     for expected in (1, 2, 3, 4):
-        session.handle_audio(tone(0.7))
+        session.handle_audio(tone(1.2))
         await until(lambda: stt.passes == expected)
     await until(lambda: len(of_type(sent, "segment")) == 3)
     await session.stop()
@@ -209,7 +228,7 @@ async def test_pause_flushes_the_uncommitted_tail():
     stt = ScriptedSTT([[("Hola", 0.0, 0.4), ("mundo", 0.4, 0.9)]])
     session, sent, _ = make_session(stt=stt)
     await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
-    session.handle_audio(tone(0.7))
+    session.handle_audio(tone(1.2))
     await until(lambda: stt.passes == 1)
     assert [m["text"] for m in of_type(sent, "partial")] == ["Hola mundo"]
     await session.handle_control({"type": "pause"})
@@ -222,7 +241,7 @@ async def test_stop_flushes_the_uncommitted_tail():
     stt = ScriptedSTT([[("one", 0.0, 0.4), ("two", 0.4, 0.9)]])
     session, sent, _ = make_session(stt=stt)
     await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
-    session.handle_audio(tone(0.7))
+    session.handle_audio(tone(1.2))
     await until(lambda: stt.passes == 1)
     await session.stop()
     await session.close()
@@ -234,9 +253,9 @@ async def test_play_pause_stop_state_sequence():
     stt = ScriptedSTT()
     session, sent, _ = make_session(stt=stt)
     await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
-    session.handle_audio(tone(0.7))
+    session.handle_audio(tone(1.2))
     await session.handle_control({"type": "pause"})
-    session.handle_audio(tone(0.7))  # ignored while paused
+    session.handle_audio(tone(1.2))  # ignored while paused
     await session.handle_control({"type": "resume"})
     session.handle_audio(tone(0.5))
     await session.stop()
@@ -255,7 +274,7 @@ async def test_same_language_skips_the_model():
     session, sent, tr = make_session(stt=stt)
     await session.handle_control({"type": "start", "targetLang": "en", "sourceLang": "en"})
     for expected in (1, 2):
-        session.handle_audio(tone(0.7))
+        session.handle_audio(tone(1.2))
         await until(lambda: stt.passes == expected)
     await until(lambda: of_type(sent, "translation"))
     await session.stop()
@@ -277,10 +296,10 @@ async def test_target_language_change_applies_to_the_next_line():
     session, sent, tr = make_session(stt=stt)
     await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
     for expected in (1, 2):
-        session.handle_audio(tone(0.7))
+        session.handle_audio(tone(1.2))
         await until(lambda: stt.passes == expected)
     await session.handle_control({"type": "config", "targetLang": "en", "sourceLang": "es"})
-    session.handle_audio(tone(0.7))
+    session.handle_audio(tone(1.2))
     await until(lambda: stt.passes == 3)
     await until(lambda: len(of_type(sent, "translation")) == 2)
     await session.stop()
@@ -303,7 +322,7 @@ async def test_auto_detection_is_sticky_and_source_language_wins():
     session, sent, _ = make_session(stt=stt)
     await session.handle_control({"type": "start", "targetLang": "en", "sourceLang": "auto"})
     for expected in (1, 2, 3):
-        session.handle_audio(tone(0.7))
+        session.handle_audio(tone(1.2))
         await until(lambda: stt.passes == expected)
     await session.stop()
     await session.close()
@@ -318,10 +337,213 @@ async def test_flushed_line_keeps_the_detected_language():
     stt = ScriptedSTT([[("Hola", 0.0, 0.4)]], language="es")
     session, sent, _ = make_session(stt=stt)
     await session.handle_control({"type": "start", "targetLang": "en", "sourceLang": "auto"})
-    session.handle_audio(tone(0.7))
+    session.handle_audio(tone(1.2))
     await until(lambda: stt.passes == 1)
     await session.stop()
     await session.close()
     segments = of_type(sent, "segment")
     assert [segment["lang"] for segment in segments] == ["es"]
     assert [segment["text"] for segment in segments] == ["Hola"]
+
+
+# ---- second pass: a closed line is re-transcribed as a whole (S2/S3) -------
+
+
+async def test_the_final_pass_replaces_the_committed_line():
+    stt = ScriptedSTT(
+        [
+            [("hola", 0.0, 0.3), ("mundo", 0.3, 0.6)],
+            [("hola", 0.0, 0.3), ("mundo", 0.3, 0.6)],
+        ],
+        finals=["Hola, mundo."],
+    )
+    session, sent, _ = make_session(stt=stt)
+    await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
+    session.handle_audio(tone(1.2))
+    await until(lambda: stt.passes == 1)
+    session.handle_audio(tone(1.2))
+    await until(lambda: stt.passes == 2)
+    await session.stop()
+    await session.close()
+
+    # The line was "hola mundo" in the first pass; the second pass decides.
+    assert [m["text"] for m in of_type(sent, "segment")] == ["Hola, mundo."]
+    assert len(stt.final_calls) == 1
+    call = stt.final_calls[0]
+    assert call["language"] == "en"  # the line's language, not auto again
+    assert call["prompt"] is None  # nothing committed before the first line
+    # Its whole audio span (first word start to last word end, with padding).
+    assert SAMPLE_RATE * 0.5 <= call["samples"] <= SAMPLE_RATE * 1.2
+
+
+async def test_the_final_pass_gets_the_previous_final_text_as_prompt():
+    stt = ScriptedSTT(
+        [
+            [("uno.", 0.0, 0.6)],
+            [("uno.", 0.0, 0.6), ("dos.", 0.8, 1.4)],
+            [("dos.", 0.0, 0.6)],
+        ],
+        language="es",
+        finals=["Uno.", "Dos."],
+    )
+    session, sent, _ = make_session(stt=stt)
+    await session.handle_control({"type": "start", "targetLang": "en", "sourceLang": "auto"})
+    for expected in (1, 2, 3):
+        session.handle_audio(tone(1.2))
+        await until(lambda: stt.passes == expected)
+    await until(lambda: len(stt.final_calls) == 2)  # each line closed at its own period
+    await session.stop()
+    await session.close()
+
+    assert [m["text"] for m in of_type(sent, "segment")] == ["Uno.", "Dos."]
+    assert [call["prompt"] for call in stt.final_calls] == [None, "Uno."]
+    assert [call["language"] for call in stt.final_calls] == ["es", "es"]
+
+
+async def test_translation_receives_only_the_final_text():
+    stt = ScriptedSTT(
+        [
+            [("hola", 0.0, 0.3)],
+            [("hola", 0.0, 0.3), ("mundo.", 0.3, 0.6)],
+            [("mundo.", 0.0, 0.3)],
+        ],
+        finals=["Hola, mundo."],
+    )
+    session, sent, tr = make_session(stt=stt)
+    await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
+    for expected in (1, 2, 3):
+        session.handle_audio(tone(1.2))
+        await until(lambda: stt.passes == expected)
+    await until(lambda: of_type(sent, "translation"))
+    await session.stop()
+    await session.close()
+
+    assert [m["text"] for m in of_type(sent, "segment")] == ["Hola, mundo."]
+    assert tr.calls == [("Hola, mundo.", "es", ())]  # no first-pass fragments
+
+
+async def test_garbage_first_pass_is_replaced_by_the_final_pass():
+    garbage = [("A", 0.0, 0.2), ("-S", 0.2, 0.3), ("-P", 0.3, 0.4)]
+    stt = ScriptedSTT([garbage, garbage], finals=["And so my fellow Americans."])
+    session, sent, tr = make_session(stt=stt)
+    await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
+    for expected in (1, 2):
+        session.handle_audio(tone(1.2))
+        await until(lambda: stt.passes == expected)
+    await session.stop()
+    await session.close()
+
+    assert [m["text"] for m in of_type(sent, "segment")] == ["And so my fellow Americans."]
+    assert tr.calls[0][0] == "And so my fellow Americans."
+
+
+async def test_garbage_line_is_dropped_when_the_final_pass_does_not_confirm():
+    garbage = [("A", 0.0, 0.2), ("-S", 0.2, 0.3), ("-P", 0.3, 0.4)]
+    stt = ScriptedSTT([garbage, garbage], finals=[""])  # the second pass produced nothing
+    session, sent, tr = make_session(stt=stt)
+    await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
+    for expected in (1, 2):
+        session.handle_audio(tone(1.2))
+        await until(lambda: stt.passes == expected)
+    await session.stop()
+    await session.close()
+
+    assert of_type(sent, "segment") == []
+    assert tr.calls == []
+
+
+async def test_all_caps_first_pass_is_dropped_when_the_final_pass_is_empty():
+    stt = ScriptedSTT([[("THANKS", 0.0, 0.3), ("FOR", 0.3, 0.5), ("WATCHING", 0.5, 0.9)]], finals=[""])
+    session, sent, tr = make_session(stt=stt)
+    await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
+    session.handle_audio(tone(1.2))
+    await session.stop()
+    await session.close()
+
+    assert of_type(sent, "segment") == []
+    assert tr.calls == []
+
+
+# ---- S4: no pass on too little new speech, no hallucinations ---------------
+
+
+async def test_live_passes_wait_for_a_second_of_new_speech():
+    stt = ScriptedSTT([[("hola", 0.0, 0.3)]])
+    session, sent, _ = make_session(stt=stt)
+    await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
+    session.handle_audio(tone(0.9))
+    await asyncio.sleep(0.1)
+    assert stt.passes == 0
+    assert of_type(sent, "partial") == []
+
+    session.handle_audio(tone(1.0))  # 1.9 s of new speech in total
+    await until(lambda: stt.passes == 1)
+    await session.stop()
+    await session.close()
+
+
+async def test_a_pause_still_transcribes_a_short_window():
+    # A flush is the last chance for that audio: dropping it would lose words.
+    stt = ScriptedSTT([[("sí", 0.0, 0.3)]])
+    session, sent, _ = make_session(stt=stt)
+    await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "es"})
+    session.handle_audio(tone(0.5))
+    await asyncio.sleep(0.1)
+    assert stt.passes == 0  # too little for a live pass
+
+    await session.handle_control({"type": "pause"})
+    assert stt.passes == 1
+    assert [m["text"] for m in of_type(sent, "segment")] == ["sí"]
+    await session.close()
+
+
+@pytest.mark.parametrize(
+    "metrics",
+    [
+        {"no_speech_prob": 0.9, "avg_logprob": -1.0},  # whisper's own pair of signals
+        {"avg_logprob": -1.7},  # very low confidence on its own
+        {"compression_ratio": 3.0},  # repeated text
+    ],
+)
+async def test_hallucinated_passes_are_not_committed(metrics):
+    stt = ScriptedSTT([[("Thanks for watching!", 0.0, 0.4)], [("Thanks for watching!", 0.0, 0.4)]], metrics=metrics)
+    session, sent, tr = make_session(stt=stt)
+    await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
+    for expected in (1, 2):
+        session.handle_audio(tone(1.2))
+        await until(lambda: stt.passes == expected)
+    await session.stop()
+    await session.close()
+
+    assert stt.passes >= 2  # the passes did run
+    assert of_type(sent, "partial") == []
+    assert of_type(sent, "segment") == []
+    assert tr.calls == []
+
+
+async def test_the_final_pass_covers_at_most_one_window():
+    settings = Settings(max_window_s=3.0)
+    stt = ScriptedSTT(
+        [
+            [("a", 0.0, 0.3), ("b", 0.3, 0.6)],
+            [("a", 0.0, 0.3), ("b", 0.3, 0.6), ("c", 2.0, 2.3)],
+            [("c", 1.4, 1.7), ("d", 2.6, 2.9)],
+        ],
+        finals=["a b c d"],
+    )
+    session, sent, _ = make_session(stt=stt, settings=settings)
+    await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
+    for expected in (1, 2, 3):
+        session.handle_audio(tone(1.2))
+        await until(lambda: stt.passes == expected)
+    session.handle_audio(tone(1.2))  # still under the 3 s window
+    session.handle_audio(tone(1.2))  # the window cap closes the line
+    await until(lambda: stt.final_calls)
+    await session.stop()
+    await session.close()
+
+    call = stt.final_calls[0]
+    # The line spans 0.0-3.5 s, but a final pass only re-hears one window.
+    assert call["samples"] < int(3.5 * SAMPLE_RATE)
+    assert call["samples"] >= int(2.9 * SAMPLE_RATE)
+    assert call["samples"] <= int((settings.max_window_s + 0.5) * SAMPLE_RATE)

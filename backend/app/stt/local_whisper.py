@@ -18,6 +18,10 @@ from .cuda_libs import preload_cuda_libraries
 
 log = logging.getLogger(__name__)
 
+FINAL_BEAM_SIZE = 5  # S2: the second pass may spend more compute than a live pass
+FINAL_TEMPERATURE = 0.0
+LIVE_BEAM_SIZE = 1
+
 
 def resolve_compute_type(device: str, compute_type: str) -> str:
     """Defaults per device: int8_float16 on GPU, int8 on CPU (L6 timings)."""
@@ -62,7 +66,14 @@ class LocalWhisper:
             self._model = model
 
     def transcribe(self, audio: np.ndarray, language: str | None = None) -> Transcript:
-        return self._run(audio, language=language, initial_prompt=None, word_timestamps=False)
+        return self._run(
+            audio,
+            language=language,
+            initial_prompt=None,
+            word_timestamps=False,
+            beam_size=LIVE_BEAM_SIZE,
+            temperature=None,
+        )
 
     def transcribe_words(
         self,
@@ -71,7 +82,31 @@ class LocalWhisper:
         language: str | None = None,
         initial_prompt: str | None = None,
     ) -> Transcript:
-        return self._run(audio, language=language, initial_prompt=initial_prompt, word_timestamps=True)
+        return self._run(
+            audio,
+            language=language,
+            initial_prompt=initial_prompt,
+            word_timestamps=True,
+            beam_size=LIVE_BEAM_SIZE,
+            temperature=None,
+        )
+
+    def transcribe_final(
+        self,
+        audio: np.ndarray,
+        *,
+        language: str | None = None,
+        initial_prompt: str | None = None,
+    ) -> Transcript:
+        """Second pass over a whole closed line (S2): beam search, deterministic."""
+        return self._run(
+            audio,
+            language=language,
+            initial_prompt=initial_prompt,
+            word_timestamps=False,
+            beam_size=FINAL_BEAM_SIZE,
+            temperature=FINAL_TEMPERATURE,
+        )
 
     def _run(
         self,
@@ -80,22 +115,50 @@ class LocalWhisper:
         language: str | None,
         initial_prompt: str | None,
         word_timestamps: bool,
+        beam_size: int,
+        temperature: float | None,
     ) -> Transcript:
         self.load()
+        options: dict = {
+            "language": language,
+            "beam_size": beam_size,
+            "vad_filter": True,
+            "condition_on_previous_text": False,
+            "initial_prompt": initial_prompt or None,
+            "word_timestamps": word_timestamps,
+        }
+        if temperature is not None:
+            # Live passes leave it unset: faster-whisper then keeps its own
+            # temperature fallback ladder, which is what makes them robust.
+            options["temperature"] = temperature
         with self._lock:
-            segments, info = self._model.transcribe(
-                audio,
-                language=language,
-                beam_size=1,
-                vad_filter=True,
-                condition_on_previous_text=False,
-                initial_prompt=initial_prompt or None,
-                word_timestamps=word_timestamps,
-            )
+            segments, info = self._model.transcribe(audio, **options)
             parts: list[str] = []
             words: list[Word] = []
+            # The worst segment decides: one hallucinated segment is not hidden
+            # behind a confident neighbour (S4).
+            no_speech: float | None = None
+            logprob: float | None = None
+            ratio: float | None = None
             for segment in segments:
                 parts.append(segment.text.strip())
                 for word in getattr(segment, "words", None) or ():
                     words.append(Word(text=word.word.strip(), start=float(word.start), end=float(word.end)))
-        return Transcript(text=" ".join(p for p in parts if p).strip(), language=language or info.language, words=words)
+                no_speech = _worse(no_speech, getattr(segment, "no_speech_prob", None), max)
+                logprob = _worse(logprob, getattr(segment, "avg_logprob", None), min)
+                ratio = _worse(ratio, getattr(segment, "compression_ratio", None), max)
+        return Transcript(
+            text=" ".join(p for p in parts if p).strip(),
+            language=language or info.language,
+            words=words,
+            no_speech_prob=no_speech,
+            avg_logprob=logprob,
+            compression_ratio=ratio,
+        )
+
+
+def _worse(current: float | None, value: float | None, pick) -> float | None:
+    if value is None:
+        return current
+    value = float(value)
+    return value if current is None else pick(current, value)

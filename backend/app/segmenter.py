@@ -13,11 +13,67 @@ The noise floor adapts slowly, so a noisy room is not taken for speech.
 
 from __future__ import annotations
 
+from collections import deque
+
 import numpy as np
 
 SAMPLE_RATE = 16_000
 FRAME_MS = 30
 FRAME_SAMPLES = SAMPLE_RATE * FRAME_MS // 1000
+
+
+class AudioHistory:
+    """The last few seconds of audio, sliced by absolute time.
+
+    The streaming buffer only keeps what the next live pass needs (it is
+    trimmed to the last committed word), but a closed line has to be
+    re-transcribed from its own first word (S2), which may be older than that.
+    This keeps a slightly longer tail so a whole line can be cut out of it in
+    one piece, then forgets it again.
+    """
+
+    def __init__(self, *, keep_s: float = 17.0) -> None:
+        self.keep_s = keep_s
+        self._chunks: deque[tuple[float, np.ndarray]] = deque()  # (absolute start, samples)
+        self.end = 0.0  # absolute time right after the last sample pushed
+
+    @property
+    def start(self) -> float:
+        return self._chunks[0][0] if self._chunks else self.end
+
+    def push(self, samples: np.ndarray) -> None:
+        if len(samples) == 0:
+            return
+        self._chunks.append((self.end, np.asarray(samples, dtype=np.float32)))
+        self.end += len(samples) / SAMPLE_RATE
+        # Forget whole chunks only: a half-dropped chunk would need copying on
+        # every frame, and the caller clamps to what is still here anyway.
+        while len(self._chunks) > 1:
+            chunk_start, chunk = self._chunks[0]
+            if chunk_start + len(chunk) / SAMPLE_RATE >= self.end - self.keep_s:
+                break
+            self._chunks.popleft()
+
+    def slice(self, start: float, end: float) -> np.ndarray:
+        """Samples heard in ``[start, end)``, clamped to what is still kept."""
+        if end <= start:
+            return np.zeros(0, dtype=np.float32)
+        parts: list[np.ndarray] = []
+        for chunk_start, chunk in self._chunks:
+            chunk_end = chunk_start + len(chunk) / SAMPLE_RATE
+            if chunk_end <= start or chunk_start >= end:
+                continue
+            first = max(0, int(round((start - chunk_start) * SAMPLE_RATE)))
+            last = min(len(chunk), int(round((end - chunk_start) * SAMPLE_RATE)))
+            if last > first:
+                parts.append(chunk[first:last])
+        if not parts:
+            return np.zeros(0, dtype=np.float32)
+        return parts[0] if len(parts) == 1 else np.concatenate(parts)
+
+    def reset(self) -> None:
+        self._chunks.clear()
+        self.end = 0.0
 
 
 class EnergyVAD:
@@ -67,6 +123,16 @@ class EnergyVAD:
             return True
         return False
 
+    def diagnostics(self) -> dict:
+        return {
+            "threshold": round(self.threshold, 4),
+            "floor": round(self._noise_floor, 4),
+            "qualified": self._qualified,
+            "new_speech": self._new_speech,
+            "speech_run": self._speech_run,
+            "pending": len(self._pending),
+        }
+
     def reset(self) -> None:
         """Forget buffered audio and runs (pause / resume / after a flush)."""
         self._pending = np.zeros(0, dtype=np.float32)
@@ -84,12 +150,17 @@ class EnergyVAD:
                 self._qualified = True
                 self._new_speech = True
             return
-        # Slowly track the background level so a noisy room does not count as speech.
-        self._noise_floor = 0.95 * self._noise_floor + 0.05 * rms
         self._speech_run = 0
         self._silence_run += 1
+        if self._silence_run >= self.min_silence_frames:
+            # Only a real pause teaches the background level: a dip between two
+            # words would otherwise creep the threshold up over the speaker's own
+            # voice and the rest of the utterance would never be heard again.
+            # One loud transient (a door, a click) also moves it only a little.
+            level = min(rms, self._noise_floor * 4.0)
+            self._noise_floor = 0.95 * self._noise_floor + 0.05 * level
         if self._qualified and self._silence_run >= self.min_silence_frames:
             self._boundary = True
             self._qualified = False
-            self._new_speech = False
-            self._silence_run = 0
+            # ``_new_speech`` is NOT cleared here: the flush this boundary triggers
+            # still has to transcribe the speech heard since the last pass.

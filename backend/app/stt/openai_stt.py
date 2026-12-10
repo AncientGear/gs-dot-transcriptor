@@ -72,3 +72,14 @@ class OpenAISpeechToText:
     ) -> Transcript:
         # No word timings and no prompt support: plain text, the session estimates.
         return self.transcribe(audio, language)
+
+    def transcribe_final(
+        self,
+        audio: np.ndarray,
+        *,
+        language: str | None = None,
+        initial_prompt: str | None = None,
+    ) -> Transcript:
+        # The API offers no beam/temperature control: the second pass is the same
+        # call over the whole line, which is already much better than a window.
+        return self.transcribe(audio, language)

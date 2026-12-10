@@ -7,7 +7,7 @@ Sigue la misma idea que Gentle Dot: un daemon levanta el motor del agente (**Gen
 ```
 App de escritorio (Electron)              Daemon en el host (FastAPI)
 ┌──────────────────────────────┐  PCM   ┌─────────────────────────────────────────────────┐
-│ Ctrl+Alt+Space · bandeja     │ 16 kHz │ Whisper en GPU (streaming, LocalAgreement)      │
+│ Ctrl+Alt+Space · bandeja     │ 16 kHz │ Whisper en GPU (streaming de dos pasadas)        │
 │ Panel siempre encima         │──WS───▶│   ├─▶ "partial" (texto vivo)                    │
 │  Transcripción │ Traducción  │◀─JSON──│   └─▶ "segment" ─▶ gentle-shell --mode rpc      │
 │  ⚙ modelo · fuente · idiomas │        │                    └─▶ "translation_delta"      │
@@ -47,13 +47,41 @@ Medido con un discurso real en una GTX 1650 (Whisper `small`, `int8_float16`):
 
 | | Detrás del audio |
 | :-- | :-- |
-| Primer texto parcial | ~1.5 s |
+| Primer texto parcial | ~1.5–2 s (una pasada necesita ~1 s de voz nueva) |
 | Texto parcial mientras se habla | ~1.0–1.6 s |
-| Línea confirmada | ~1.4–1.6 s (peor caso ~2.8 s) |
+| Línea confirmada | media ~2.3–2.7 s (peor caso ~3–5 s); ver abajo |
 | Traducción completa (`opencode-go/claude-haiku-5-5`) | ~2.1 s (peor caso ~2.9 s) |
 | Traducción completa (`claude-bridge/claude-haiku-5-5`) | ~3.5 s (peor caso ~4.1 s) |
 
 "Pocos ms" no es físicamente alcanzable: una palabra tiene que oírse antes de transcribirse, y un LLM tarda cientos de ms en responder. Si se confirman varias líneas mientras el modelo está ocupado, se traducen juntas en un solo pedido, así nunca se acumula atraso. Sin GPU, Whisper corre en CPU (`int8`) y es más lento.
+
+### Calidad de la transcripción (`scripts/bench_stream.py`)
+
+El script reproduce la medición de punta a punta: arma dos clips fijos en `~/.cache/gs-dot-bench` (JFK en inglés y 8
+llamadas de PolyAI/minds14 `es-ES`, 100.7 s), levanta **el daemon real** en un puerto propio y un `GS_DOT_CONFIG_DIR`
+temporal, los manda por el WebSocket a **1×** como un audio en vivo y mide dos cosas de las líneas confirmadas: el
+**WER** (minúsculas, sin puntuación, Levenshtein por palabra) y el **lag** (cuándo llegó la línea menos cuándo se había
+escuchado su audio). Con `--offline` imprime además el WER de todo el archivo con el mismo modelo, como referencia.
+
+```sh
+.venv/bin/python scripts/bench_stream.py                 # small, los dos clips
+.venv/bin/python scripts/bench_stream.py --offline       # + el WER offline de referencia
+.venv/bin/python scripts/bench_stream.py --model medium --langs es --verbose
+```
+
+GTX 1650, `small`, `int8_float16` (EN = JFK, 11 s; ES = 8 clips MINDS-14, 100.7 s):
+
+| | WER EN | WER ES | lag EN | lag ES |
+| :-- | :-- | :-- | :-- | :-- |
+| Offline (todo el archivo) | 0 % | 25.8 % | — | — |
+| Streaming de una pasada (antes) | 27–36 % | 30.8 % | 1.2–1.8 s | 1.7–1.8 s |
+| Streaming de dos pasadas (ahora) | **0 %** | **27.8 %** (26.8–33.8 % entre corridas) | 2.4–2.7 s | 2.3–3.2 s |
+
+El lag es la media por línea confirmada; el peor caso medido es ~3.1 s en inglés y ~4.9 s en español (una línea
+larga suma una pasada extra de ~0.5 s). Las referencias de MINDS-14 son transcripciones ruidosas de audio telefónico,
+así que el WER absoluto importa menos que la comparación entre pipeline y offline; la varianza entre corridas viene de
+una línea que el modelo alucina de vez en cuando. `medium` mejora el inglés offline pero **no** en streaming
+(13.6 % EN / 35.4 % ES, ~5.7 s de lag): en esta GPU no llega a tiempo, por eso el modelo sigue siendo `small`.
 
 ## Configuración
 
@@ -72,7 +100,8 @@ Lo que se usa día a día (modelo de traducción, fuente, idiomas, dispositivo) 
 | `WHISPER_DEVICE` | `auto` | `auto`, `cuda` o `cpu` (si CUDA falla, cae a CPU) |
 | `WHISPER_COMPUTE_TYPE` | `default` | `int8_float16` en GPU, `int8` en CPU |
 | `STREAM_INTERVAL_S` | `0.6` | Cada cuánto audio nuevo se re-transcribe |
-| `MAX_WINDOW_S` | `15` | Ventana máxima antes de forzar la confirmación |
+| `MIN_PASS_AUDIO_S` | `1` | Voz nueva mínima para una pasada en vivo (menos que eso alucina; una pausa siempre se transcribe) |
+| `MAX_WINDOW_S` | `15` | Ventana máxima antes de forzar la confirmación (y tope del audio que re-escucha la segunda pasada) |
 | `MIN_SILENCE_MS` | `600` | Silencio que cierra una línea |
 | `GS_DOT_CONFIG_DIR` | `~/.config/gs-dot` | Dónde se guardan los ajustes y la clave de acceso (`token`) |
 | `GS_DOT_ENGINE_HOME` | — | Home **propio** del motor (cuentas, ajustes y sesiones de Pi aparte de tu Gentle Shell). Sin esto el motor usa tu home de siempre |
@@ -215,9 +244,12 @@ docker compose down --volumes                # borra también home, cuentas y mo
 ```sh
 scripts/gs-dot.sh setup
 .venv/bin/pip install -r backend/requirements-dev.txt
-cd backend && ../.venv/bin/pytest -q       # 148 tests: streaming, sesión, ajustes, API, clave de acceso, Cuentas y RPC con un Pi falso
+cd backend && ../.venv/bin/pytest -q       # 178 tests: streaming, sesión, ajustes, API, clave de acceso, Cuentas y RPC con un Pi falso
 
 cd ../auth-helper && npm install && node --test   # 14 tests del ayudante de Cuentas (ModelRuntime falso, sin red)
+
+# benchmark: WER y lag de las líneas confirmadas contra el daemon real, a 1x
+.venv/bin/python scripts/bench_stream.py --offline
 
 # prueba E2E: manda un audio al WebSocket a velocidad real y mide la latencia
 ffmpeg -i voz.wav -ac 1 -ar 16000 -f s16le /tmp/voz.pcm
@@ -231,7 +263,8 @@ cd ../desktop && GS_DOT_SELFTEST=1 npm start   # autoprueba de la app de escrito
 ## Cómo funciona
 
 - **Captura:** el `AudioWorklet` mezcla a mono, baja a 16 kHz, convierte a PCM16 y envía bloques de ~100 ms.
-- **Transcripción en streaming (`backend/app/streaming.py`):** cada ~0.6 s de audio nuevo se re-transcribe la ventana sin confirmar, con el texto ya confirmado como contexto. Las palabras que coinciden en dos hipótesis seguidas se **confirman** (LocalAgreement-2); el resto es el **parcial**. Una línea se cierra en la puntuación, en una pausa o al pausar o detener.
+- **Transcripción en streaming, dos pasadas (`backend/app/session.py`, `backend/app/streaming.py`):** mientras se habla, cada ~1 s de voz nueva se re-transcribe la ventana sin confirmar con el texto ya confirmado como contexto; las palabras que coinciden en dos hipótesis seguidas se dan por estables (LocalAgreement-2) y el resto es el **parcial** atenuado. Cuando la línea se cierra (puntuación, pausa, pausar/detener o tope de ventana de 15 s), su audio completo —de la primera a la última palabra, con un pequeño margen y sin invadir la línea vecina— se transcribe **una vez más** con `beam_size=5`, `temperature=0`, el idioma de la línea y las dos líneas anteriores como `initial_prompt`: ese texto es el `segment` definitivo y lo único que ve el traductor. El parcial sigue saliendo de la primera pasada, así que el panel no espera.
+- **Anti-alucinación (`backend/app/streaming.py`, `backend/app/stt/base.py`):** no se manda una pasada en vivo con menos de ~1 s de voz nueva (`MIN_PASS_AUDIO_S`); se descartan los pasajes que Whisper marca como sin voz, con `avg_logprob` muy bajo o con `compression_ratio` alto; y se filtran los patrones típicos de basura (una palabra deletreada «A -S -P -L», una línea entera en mayúsculas que la segunda pasada no confirma, o una frase repetida en bucle). El VAD sólo aprende el ruido de fondo en las pausas reales: así no se ensordece a mitad de una frase, que era lo que cortaba las últimas palabras.
 - **Whisper en GPU (`backend/app/stt/`):** las librerías CUDA vienen de pip (`requirements-gpu.txt`) y se precargan solas. El modelo se carga una sola vez y ▶ espera a que esté listo.
 - **Traducción (`backend/app/translate/pi_rpc.py`):** un proceso `gentle-shell -- --mode rpc --no-session --no-tools --no-skills --no-context-files --thinking off` vive todo el tiempo. Cada línea confirmada sale como un `prompt` JSONL, con las dos líneas anteriores como contexto, y los `text_delta` se reenvían al panel. El modelo se cambia por RPC (`get_available_models` / `set_model`) sin reiniciar. Si el proceso se cae, se reinicia y vuelve a aplicar el modelo guardado. Con `GS_DOT_ENGINE_HOME` se le agrega el flag del home propio y `PI_CODING_AGENT_DIR` en el entorno (`backend/app/engine_home.py`).
 

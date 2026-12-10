@@ -4,15 +4,29 @@ Pipeline::
 
     PCM frames ─▶ rolling window + energy VAD ─▶ STT pass (executor, never two at once)
                                              └─▶ LocalAgreement ─┬─▶ "partial"  (unstable tail)
-                                                                 └─▶ "segment"  (committed line)
-                                                                          └─▶ translator worker
-                                                                                ├─▶ "translation_delta"
-                                                                                └─▶ "translation"
+                                                                 └─▶ line closed
+                                                                        │
+                                              final STT pass (whole line, beam 5)
+                                                                        │
+                                                                   "segment"
+                                                                        └─▶ translator worker
+                                                                              ├─▶ "translation_delta"
+                                                                              └─▶ "translation"
 
 Design notes
 ------------
+* Two passes (S2): the live pass keeps the partial moving, but what the client
+  finally keeps is a whole-line re-transcription of the line's own audio with
+  beam search, the line's language and the previous line as ``initial_prompt``.
+  Translation (S3) only ever sees that final text.
+* Anti-hallucination (S4): no live pass on less than ``min_pass_audio_s`` of new
+  speech; passes whisper marks as no-speech / very low confidence / highly
+  repetitive are ignored, and garbage lines are dropped before anything is
+  committed or translated.
 * A pass is never queued twice: new audio while a pass runs just makes the next
-  pass take a larger window, so a slow model cannot build a backlog.
+  pass take a larger window, so a slow model cannot build a backlog. A final
+  pass runs inside the same worker, so it also blocks at most one queued live
+  pass -- finals therefore have priority for free.
 * Transcription runs in the default executor, so the event loop keeps receiving
   audio (and delivering translations) while the model works.
 * Committed lines go to a single translator worker. Lines committed while a
@@ -34,9 +48,10 @@ from dataclasses import dataclass
 import numpy as np
 
 from .config import SUPPORTED_LANGS, Settings
-from .segmenter import SAMPLE_RATE, EnergyVAD
-from .streaming import Line, LineBuilder, LocalAgreement, synth_words
+from .segmenter import SAMPLE_RATE, AudioHistory, EnergyVAD
+from .streaming import Line, LineBuilder, LocalAgreement, Word, pick_text, synth_words
 from .stt import SpeechToText
+from .stt.base import looks_like_noise
 from .translate import Translator
 
 log = logging.getLogger(__name__)
@@ -49,6 +64,10 @@ CONTEXT_LINES = 2  # committed lines sent to the translator as context
 PASS = "pass"
 FLUSH = "flush"
 MIN_PASS_AUDIO_S = 0.2  # never send a shorter window to the model
+FINAL_START_PAD_S = 0.35  # a little audio before the line's first word
+FINAL_END_PAD_S = 0.45  # and after its last one, so it is not cut in half
+FINAL_MIN_AUDIO_S = 0.5  # a few hundred ms are not worth a pass (S4: whisper hallucinates)
+HISTORY_MARGIN_S = 2.0  # audio kept beyond one window, for the final pass
 STT_NOT_READY = {
     "loading": ("not_ready", "modelo cargando…"),
     "error": ("stt_error", "el modelo de transcripción no está disponible"),
@@ -87,6 +106,11 @@ class ListeningSession:
         self._vad = EnergyVAD(min_silence_ms=settings.min_silence_ms)
         self._lines = LineBuilder()
         self._buffer = np.zeros(0, dtype=np.float32)  # audio from window_start onwards
+        # The final pass needs a line's whole span, which may start before the
+        # window (S2), so a little more audio than one window is kept aside.
+        self._audio = AudioHistory(keep_s=settings.max_window_s + HISTORY_MARGIN_S)
+        self._finals: deque[str] = deque(maxlen=CONTEXT_LINES)  # final texts, as prompt context
+        self._heard_until = 0.0  # audio already covered by a final pass (no overlap)
         self._buffer_start = 0.0
         self._last_pass_end = 0.0
         self._flush_queued = False
@@ -171,6 +195,7 @@ class ListeningSession:
             pcm16 = pcm16[:-1]
         samples = np.frombuffer(pcm16, dtype="<i2").astype(np.float32) / 32768.0
         self._buffer = np.concatenate([self._buffer, samples])
+        self._audio.push(samples)
         self._agreement.add_audio(len(samples) / SAMPLE_RATE)
         self._vad.push(samples)
 
@@ -178,7 +203,10 @@ class ListeningSession:
             self._schedule(FLUSH)  # a pause flushes the committed tail
         elif self._agreement.should_force():
             self._schedule(FLUSH)  # window cap: commit everything and start over
-        elif self._agreement.audio_end - self._last_pass_end >= self._settings.stream_interval_s:
+        elif self._agreement.audio_end - self._last_pass_end >= max(
+            self._settings.stream_interval_s, self._settings.min_pass_audio_s
+        ):
+            # S4: a live pass needs ~1 s of new speech; shorter windows hallucinate.
             self._schedule(PASS)
 
     def _schedule(self, kind: str) -> None:
@@ -202,6 +230,9 @@ class ListeningSession:
         self._vad.reset()
         self._lines.reset()
         self._buffer = np.zeros(0, dtype=np.float32)
+        self._audio.reset()
+        self._finals.clear()
+        self._heard_until = 0.0
         self._buffer_start = 0.0
         self._last_pass_end = 0.0
 
@@ -235,6 +266,10 @@ class ListeningSession:
             try:
                 if kind == FLUSH:
                     self._flush_queued = False
+                elif self._flush_queued:
+                    # A flush is already waiting: it transcribes (and force-commits)
+                    # exactly the same audio, so this live pass is wasted work.
+                    continue
                 await self._run_pass(flush=kind == FLUSH)
             except Exception as exc:  # keep listening even if one pass fails
                 log.exception("transcription failed")
@@ -247,11 +282,15 @@ class ListeningSession:
         window_s = len(self._buffer) / SAMPLE_RATE
         speech = self._vad.consume_speech()
         new_audio = self._agreement.audio_end - self._last_pass_end
-        committed: list[Line] = []
+        # A flush is the line's last chance (pause, stop, window cap): it only
+        # needs voiced audio, or a short utterance would be lost for good.
+        interval = max(self._settings.stream_interval_s, self._settings.min_pass_audio_s)
+        min_new = MIN_PASS_AUDIO_S if flush else interval
+        closed: list[Line] = []
         partial = ""
         lang = self._lang()
 
-        if window_s >= MIN_PASS_AUDIO_S and new_audio >= MIN_PASS_AUDIO_S and speech:
+        if window_s >= MIN_PASS_AUDIO_S and new_audio >= min_new and speech:
             call = functools.partial(
                 self._stt.transcribe_words,
                 self._buffer.copy(),
@@ -260,10 +299,19 @@ class ListeningSession:
             )
             started = loop.time()
             result = await loop.run_in_executor(None, call)
-            words = result.words or synth_words(result.text, window_s)
+            if looks_like_noise(result):  # S4: not speech, nothing to agree on
+                log.debug(
+                    "stt pass dropped (no_speech=%s logprob=%s ratio=%s)",
+                    result.no_speech_prob,
+                    result.avg_logprob,
+                    result.compression_ratio,
+                )
+                words: list[Word] = []
+            else:
+                words = result.words or synth_words(result.text, window_s)
             update = self._agreement.update(words, force=flush, language=result.language)
             lang = self._lang()  # first pass of an utterance: the model detected it
-            committed = self._lines.add(update.committed, lang=lang)
+            closed += self._lines.add(update.committed, lang=lang)
             partial = update.partial
             log.debug(
                 "stt pass window=%.2fs new=%.2fs took=%.3fs words=%d committed=%d",
@@ -273,6 +321,15 @@ class ListeningSession:
                 len(words),
                 len(update.committed),
             )
+        else:
+            log.debug(
+                "stt pass skipped flush=%s window=%.2fs new=%.2fs speech=%s vad=%s",
+                flush,
+                window_s,
+                new_audio,
+                speech,
+                self._vad.diagnostics(),
+            )
         if window_s >= MIN_PASS_AUDIO_S or flush:
             # Counted as heard either way: a silent window is not retried over and over.
             self._last_pass_end = self._agreement.audio_end
@@ -281,24 +338,91 @@ class ListeningSession:
             leftover = self._agreement.flush()
             # ``flush`` resets language detection for the next utterance; this pass
             # still belongs to the one that just ended.
-            committed += self._lines.add(leftover, lang=lang)
+            closed += self._lines.add(leftover, lang=lang)
             tail = self._lines.take(lang=lang)
             if tail is not None:
-                committed.append(tail)
+                closed.append(tail)
             partial = ""
 
-        for line in committed:
-            await self._emit_line(line)
+        await self._close_lines(closed)
         if flush or self._lines.text or partial:
             await self._emit_partial(partial, lang)
         self._drop_before(self._agreement.window_start)
 
-    async def _emit_line(self, line: Line) -> None:
+    # -- second pass -----------------------------------------------------
+
+    async def _close_lines(self, lines: list[Line]) -> None:
+        """Emit every line that just closed with its final (second-pass) text (S2)."""
+        if not lines:
+            return
+        # The next line's first words bound the span: the end padding must never
+        # swallow them, or the same words would be committed twice.
+        pending = self._agreement.pending
+        limit_end = pending[0].start if pending else self._agreement.audio_end
+        for line in lines:
+            text = pick_text(final=await self._final_text(line, limit_end=limit_end), first=line.text)
+            if not text:
+                log.debug("line %d dropped, no usable text (%r)", line.id, line.text)
+                continue
+            log.debug("line %d closed: %r", line.id, text)
+            await self._emit_line(line, text)
+
+    async def _final_text(self, line: Line, *, limit_end: float) -> str | None:
+        """Re-transcribe one closed line as a whole; ``None`` = keep the first pass."""
+        start, end = self._span(line, limit_end=limit_end)
+        audio = self._audio.slice(start, end)
+        if len(audio) < FINAL_MIN_AUDIO_S * SAMPLE_RATE:
+            return None  # too short to be worth a second pass
+        loop = asyncio.get_running_loop()
+        call = functools.partial(
+            self._stt.transcribe_final,
+            audio,
+            language=line.lang or self._lang(),
+            initial_prompt=self._final_prompt(),
+        )
+        started = loop.time()
+        result = await loop.run_in_executor(None, call)
+        self._heard_until = max(self._heard_until, end)
+        log.debug(
+            "final pass line=%d span=%.2f..%.2f (%.2fs) took=%.3fs first=%r final=%r",
+            line.id,
+            start,
+            end,
+            len(audio) / SAMPLE_RATE,
+            loop.time() - started,
+            line.text,
+            result.text,
+        )
+        if looks_like_noise(result):
+            return None
+        # Garbage never becomes prompt context for the next line.
+        text = pick_text(final=result.text, first="")
+        if not text:
+            return None
+        self._finals.append(text)
+        return text
+
+    def _span(self, line: Line, *, limit_end: float) -> tuple[float, float]:
+        """Audio of a line: its own first word to its last, padded, at most one window.
+
+        The padding never reaches into the audio the previous final pass already
+        covered: re-hearing it would duplicate its last words in this line.
+        """
+        end = min(line.end + FINAL_END_PAD_S, limit_end, self._agreement.audio_end)
+        # A long line is re-heard only up to the window cap, never its whole history.
+        start = max(line.start - FINAL_START_PAD_S, self._heard_until, end - self._settings.max_window_s)
+        return min(start, end), end
+
+    def _final_prompt(self) -> str | None:
+        text = " ".join(self._finals)[-240:].strip()
+        return text or None
+
+    async def _emit_line(self, line: Line, text: str) -> None:
         await self._send(
             {
                 "type": "segment",
                 "id": line.id,
-                "text": line.text,
+                "text": text,
                 "lang": self._wire_lang(line.lang),
                 "start": round(line.start, 2),
                 "end": round(line.end, 2),
@@ -307,7 +431,7 @@ class ListeningSession:
         self._tr_q.put_nowait(
             _Line(
                 id=line.id,
-                text=line.text,
+                text=text,
                 lang=line.lang,
                 start=line.start,
                 end=line.end,

@@ -2,7 +2,16 @@
 
 import pytest
 
-from app.streaming import LineBuilder, LocalAgreement, Word, synth_words
+from app.streaming import (
+    LineBuilder,
+    LocalAgreement,
+    Word,
+    is_all_caps,
+    is_loop,
+    is_single_letter_run,
+    pick_text,
+    synth_words,
+)
 
 
 def word(text: str, start: float, end: float) -> Word:
@@ -101,6 +110,20 @@ def test_blank_words_are_ignored():
     assert update.partial == "ok"
 
 
+def test_punctuation_changes_do_not_break_agreement():
+    # Whisper repunctuates the same words as the window grows; that alone used
+    # to block commits, so lines were confirmed late (and lag grew with them).
+    la = LocalAgreement()
+    la.add_audio(2.0)
+    la.update([word("And", 0.0, 0.2), word("so", 0.2, 0.4), word("Americans,", 0.4, 0.9)])
+    la.add_audio(0.6)
+    update = la.update(
+        [word("And", 0.0, 0.2), word("so", 0.2, 0.4), word("Americans!", 0.4, 0.9), word("ask", 0.9, 1.2)]
+    )
+    assert [w.text for w in update.committed] == ["And", "so", "Americans!"]
+    assert update.partial == "ask"
+
+
 def test_case_and_spacing_do_not_break_agreement():
     la = LocalAgreement()
     la.add_audio(1.0)
@@ -146,3 +169,58 @@ def test_line_builder_reset_keeps_ids_monotonic():
     assert lines.id == 2
     lines.reset()
     assert lines.text == "" and lines.id == 2
+
+
+# ---- second pass: which text wins (S2/S3) and what is garbage (S4) --------
+
+
+def test_single_letter_runs_are_garbage():
+    # The observed hallucination: "A -S -P -L -A -T -Y" after a real sentence.
+    assert is_single_letter_run("NOT WHAT YOUR COUNTRY CAN DO FOR YOU! A -S -P -L -A -T -Y") is True
+    assert is_single_letter_run("A -S -P -L") is True
+    assert is_single_letter_run("Hola, ¿qué tal?") is False
+    # Scattered one-letter words are real language; only a run is garbage.
+    assert is_single_letter_run("Dijo: a ver, y a ti") is False
+    assert is_single_letter_run("") is False
+
+
+def test_all_caps_lines_are_recognisable():
+    assert is_all_caps("AND SO MY FELLOW AMERICANS") is True
+    assert is_all_caps("THANKS FOR WATCHING!") is True
+    assert is_all_caps("And so my fellow Americans") is False
+    assert is_all_caps("SÍ.") is False  # too short to judge
+
+
+def test_repetition_loops_are_garbage():
+    assert is_loop("ORA ORA ORA ORA ORA ORA ORA ORA ORA") is True
+    assert is_loop("Dice que no me carga. Dice que no me carga. Dice que no me carga.") is True
+    assert is_loop("Hola buenas a ver tengo un problema con vuestra aplicación") is False
+    assert is_loop("Vale, vale, muchas gracias.") is False  # real insistence, not a loop
+    assert is_loop("") is False
+
+
+def test_the_final_pass_replaces_the_first_pass_text():
+    assert pick_text(final="Hola, mundo.", first="hola mundo") == "Hola, mundo."
+
+
+def test_the_first_pass_is_the_fallback_when_the_final_pass_is_empty():
+    assert pick_text(final="", first="Hola mundo") == "Hola mundo"
+    assert pick_text(final=None, first="Hola mundo") == "Hola mundo"
+
+
+def test_all_caps_first_pass_is_dropped_when_the_final_pass_does_not_confirm():
+    assert pick_text(final="", first="THANKS FOR WATCHING") == ""
+    # Confirmed: the final pass produced real text and wins anyway.
+    assert pick_text(final="And so my fellow Americans", first="AND SO MY FELLOW AMERICANS") == (
+        "And so my fellow Americans"
+    )
+
+
+def test_single_letter_garbage_is_dropped_even_when_it_is_the_only_text():
+    assert pick_text(final=None, first="A -S -P -L") == ""
+    assert pick_text(final="A -S -P -L", first="hola mundo") == "hola mundo"
+
+
+def test_a_looping_final_pass_falls_back_to_the_first_pass():
+    assert pick_text(final="ORA ORA ORA ORA", first="la aplicación no carga") == "la aplicación no carga"
+    assert pick_text(final="ORA ORA ORA ORA", first="ORA ORA ORA ORA") == ""

@@ -52,8 +52,11 @@ class Settings:
     openai_api_key: str = field(default_factory=lambda: _env("OPENAI_API_KEY", ""))
     openai_stt_model: str = field(default_factory=lambda: _env("OPENAI_STT_MODEL", "gpt-4o-transcribe"))
 
-    # Streaming transcription (LocalAgreement over a rolling window)
+    # Streaming transcription (LocalAgreement over a rolling window, plus one
+    # final pass per closed line).
     stream_interval_s: float = field(default_factory=lambda: _env_float("STREAM_INTERVAL_S", 0.6))
+    # S4: no live pass on less than ~1 s of new speech (short windows hallucinate).
+    min_pass_audio_s: float = field(default_factory=lambda: _env_float("MIN_PASS_AUDIO_S", 1.0))
     max_window_s: float = field(
         default_factory=lambda: _env_float_alias("MAX_WINDOW_S", "MAX_SEGMENT_S", 15.0)
     )
