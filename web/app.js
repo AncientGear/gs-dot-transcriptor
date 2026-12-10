@@ -83,6 +83,14 @@ function rememberToken(token) {
 
 let accessToken = takeTokenFromHash() || storedToken();
 rememberToken(accessToken);
+// A key delivered later (same page, only the #fragment changes: no reload happens)
+// is stored and the page restarts with it.
+window.addEventListener('hashchange', () => {
+  const token = takeTokenFromHash();
+  if (!token) return;
+  rememberToken(token);
+  location.reload();
+});
 // A key that was refused must not put us in a reconnect loop; the page waits
 // for a new URL with the right key instead.
 let authBlocked = !accessToken;
@@ -1270,7 +1278,12 @@ syncLangs();
 updateModelLabel();
 setState('idle');
 updateTransport();
-if (authBlocked) {
+if (authBlocked && IS_SHELL && typeof window.gsDot?.requestKey === 'function') {
+  // Desktop panel without its key: the shell re-proves the daemon and reloads us with it.
+  say('Recuperando la clave de acceso…');
+  window.gsDot.requestKey();
+  setTimeout(() => authFailed('Falta la clave de acceso.', authMissingMessage()), 4000);
+} else if (authBlocked) {
   authFailed('Falta la clave de acceso.', authMissingMessage());
 } else {
   connect();

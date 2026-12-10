@@ -508,6 +508,19 @@ ipcMain.on('gs-dot:quit', (event) => {
   app.quit();
 });
 
+// The panel started without its key (a fresh page context lost the URL hash and
+// sessionStorage). Reload it through loadOverlay(), which re-proves the daemon
+// first; throttled so a daemon that keeps failing the proof cannot cause a loop.
+let lastKeyRequest = 0;
+ipcMain.on('gs-dot:request-key', (event) => {
+  if (!isFromOverlay(event) || !win || event.sender !== win.webContents) return;
+  const now = Date.now();
+  if (now - lastKeyRequest < 10_000) return;
+  lastKeyRequest = now;
+  log('el panel perdió la clave de acceso; lo recargo con la clave');
+  loadOverlay().catch((err) => log(`no pude recargar el panel con la clave: ${err.message}`));
+});
+
 function isFromOverlay(event) {
   if (!daemon) return false;
   try {

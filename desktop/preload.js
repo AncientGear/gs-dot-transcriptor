@@ -12,4 +12,6 @@ contextBridge.exposeInMainWorld('gsDot', {
   hide: () => ipcRenderer.send('gs-dot:hide'),
   /** Quit the desktop shell (and the daemon, if the shell spawned it). */
   quit: () => ipcRenderer.send('gs-dot:quit'),
+  /** The panel lost its access key: ask the shell to re-verify the daemon and reload it with the key. */
+  requestKey: () => ipcRenderer.send('gs-dot:request-key'),
 });

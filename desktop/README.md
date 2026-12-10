@@ -190,6 +190,8 @@ window.gsDot = {
   platform: 'linux',   // process.platform: 'linux' | 'darwin' | 'win32'
   hide(): void,        // oculta el panel; se reabre con el atajo o la bandeja
   quit(): void,        // cierra la app (y el daemon, si lo arrancó ella)
+  requestKey(): void,  // el panel arrancó sin clave: la app vuelve a verificar el daemon y lo recarga con
+                       // #token= (como mucho una vez cada 10 s; sólo desde el panel del origen del daemon)
 };
 ```
 
