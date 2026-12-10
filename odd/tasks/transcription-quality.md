@@ -1,0 +1,43 @@
+# Transcription quality: two-pass streaming (gs-dot)
+
+The streaming pipeline (odd/tasks/desktop-realtime.md T2, LocalAgreement-2 over short windows) transcribes much worse
+than the same model on whole utterances. Fix the pipeline, keep Whisper `small` on the GPU.
+
+## Specs
+
+- **S1** — User (L1): "tengo una pregunta, si lo veo mejor, el detalle está en que la transcripcion no está tan buena,
+  existen formas de mejorarlo? o es por el modelo?" → then "adelante" (measure) and "adelante, vamos a revisar"
+  (implement the recommendation in L3).
+- **S2** — Two passes: the live partial keeps updating while speech goes on (as today); when an utterance/line is
+  closed (pause, sentence end, or the window cap), its whole audio span is re-transcribed once with `beam_size=5`
+  (temperature 0, same language) and that text replaces the committed line; the client sees the corrected line.
+- **S3** — Translation uses the final (second-pass) text only, never the first-pass fragments.
+- **S4** — Anti-hallucination: no transcription pass on less than ~1 s of new speech; drop segments Whisper marks as
+  no-speech / very low avg logprob / high compression ratio; drop typical garbage (runs of single letters with hyphens
+  like "A -S -P -L", lines entirely in capitals that the final pass does not confirm).
+- **S5** — Measurable: a repo benchmark script reproduces L2's streaming measurement (WER and lag of the committed lines
+  through the real daemon at 1x, English JFK + Spanish MINDS-14 clips) so before/after can be compared; target: English
+  streaming WER close to the offline result (0 %), Spanish not worse than offline + a few points, confirmed-line lag
+  growing by at most ~1 s.
+- **S6** — Preserve: play/pause/stop, EN/ES, partial/segment/translation protocol (clients keep working), readiness gate,
+  coalesced translation, host and Docker modes, all existing tests.
+
+## Tasks
+
+| ID | Specs | Route | Commit |
+| :-- | :-- | :-- | :-- |
+| T1 | S1–S6 | writer: benchmark script first (baseline numbers), then two-pass + filters, tests, re-run benchmark | — |
+
+## Log
+
+- **L1** (user, verbatim): "tengo una pregunta, si lo veo mejor, el detalle está en que la transcripcion no está tan
+  buena, existen formas de mejorarlo? o es por el modelo?" — "adelante" — "adelante, vamos a revisar".
+- **L2** (benchmark, GTX 1650, int8_float16). Offline whole-file WER: small EN 0 % / ES 26.3 % (beam5 25.8 %), pass
+  0.44–0.55 s; medium EN 0 % / ES 25.8–25.3 %, pass 1.1–1.4 s; large-v3-turbo EN 0 % / ES 26.3–25.3 %, pass 1.8–1.9 s.
+  Streaming (real daemon, 1x): small EN 36.4 % / ES 30.3 %, lag mean 2.1–3.0 s, max 9.7 s; medium EN 54.5 % / ES 34.3 %,
+  lag 3.2–4.7 s; large-v3-turbo EN 59.1 % / ES 27.8 %, lag 5.0–6.1 s. Observed garbage: "NOT WHAT YOUR COUNTRY CAN DO FOR
+  YOU! A -S -P -L -A -T -Y...", "And -", an inserted "El presidente". ES = 8 MINDS-14 es-ES phone clips (101 s, 8 kHz,
+  spontaneous; reference transcripts are noisy — compare models/pipelines relatively). EN = whisper's jfk.flac.
+  WER: lowercase, punctuation stripped (keep áéíóúüñ), word Levenshtein.
+- **L3** (decision): keep `small`; two passes (final whole-utterance beam5 replaces the line) + anti-hallucination
+  filters; bigger models make streaming worse on this GPU, so no Whisper model picker for now.
