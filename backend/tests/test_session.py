@@ -521,15 +521,15 @@ async def test_hallucinated_passes_are_not_committed(metrics):
     assert tr.calls == []
 
 
-async def test_the_final_pass_covers_at_most_one_window():
+async def test_a_line_longer_than_the_window_keeps_its_first_pass():
     settings = Settings(max_window_s=3.0)
     stt = ScriptedSTT(
         [
-            [("a", 0.0, 0.3), ("b", 0.3, 0.6)],
-            [("a", 0.0, 0.3), ("b", 0.3, 0.6), ("c", 2.0, 2.3)],
-            [("c", 1.4, 1.7), ("d", 2.6, 2.9)],
+            [("alpha", 0.0, 0.3), ("beta", 0.3, 0.6)],
+            [("alpha", 0.0, 0.3), ("beta", 0.3, 0.6), ("gamma", 2.0, 2.3)],
+            [("gamma", 1.4, 1.7), ("delta", 2.6, 2.9)],
         ],
-        finals=["a b c d"],
+        finals=["alpha beta gamma delta"],
     )
     session, sent, _ = make_session(stt=stt, settings=settings)
     await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
@@ -538,12 +538,64 @@ async def test_the_final_pass_covers_at_most_one_window():
         await until(lambda: stt.passes == expected)
     session.handle_audio(tone(1.2))  # still under the 3 s window
     session.handle_audio(tone(1.2))  # the window cap closes the line
-    await until(lambda: stt.final_calls)
+    await until(lambda: of_type(sent, "segment"))
     await session.stop()
     await session.close()
 
-    call = stt.final_calls[0]
-    # The line spans 0.0-3.5 s, but a final pass only re-hears one window.
-    assert call["samples"] < int(3.5 * SAMPLE_RATE)
-    assert call["samples"] >= int(2.9 * SAMPLE_RATE)
-    assert call["samples"] <= int((settings.max_window_s + 0.5) * SAMPLE_RATE)
+    # The line is longer than one window: a second pass could only hear its tail and
+    # would drop the beginning (R3-003), so the first-pass text stands.
+    assert stt.final_calls == []
+    assert [m["text"] for m in of_type(sent, "segment")] == ["alpha beta gamma delta"]
+
+
+class FailingFinalSTT(ScriptedSTT):
+    def transcribe_final(self, audio, *, language=None, initial_prompt=None):
+        self.final_calls.append({"language": language, "prompt": initial_prompt, "samples": len(audio)})
+        raise RuntimeError("CUDA error: out of memory")
+
+
+async def test_a_failing_final_pass_keeps_the_first_pass_line_and_translates_it():
+    """R3-002 / R4-final-pass-loss: a second-pass error never loses an agreed line."""
+    stt = FailingFinalSTT(
+        [
+            [("hola", 0.0, 0.3)],
+            [("hola", 0.0, 0.3), ("mundo.", 0.3, 0.6)],
+            [("mundo.", 0.0, 0.3)],
+        ],
+    )
+    session, sent, tr = make_session(stt=stt)
+    await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
+    for expected in (1, 2, 3):
+        session.handle_audio(tone(1.2))
+        await until(lambda: stt.passes == expected)
+    await session.stop()
+    await session.close()
+
+    assert stt.final_calls  # the second pass was attempted and failed
+    assert [m["text"] for m in of_type(sent, "segment")] == ["hola mundo."]
+    assert [c[0] for c in tr.calls] == ["hola mundo."]
+
+
+async def test_lines_closed_together_do_not_share_audio():
+    """R3-001: each closed line's final span stops at the next line's first word."""
+    stt = ScriptedSTT(
+        [
+            [("uno.", 0.0, 0.6), ("dos.", 0.8, 1.4)],
+            [("uno.", 0.0, 0.6), ("dos.", 0.8, 1.4)],
+        ],
+        language="es",
+        finals=["Uno.", "Dos."],
+    )
+    session, sent, _ = make_session(stt=stt)
+    await session.handle_control({"type": "start", "targetLang": "en", "sourceLang": "es"})
+    for expected in (1, 2):
+        session.handle_audio(tone(1.2))
+        await until(lambda: stt.passes == expected)
+    await until(lambda: len(stt.final_calls) == 2)
+    await session.stop()
+    await session.close()
+
+    first, second = stt.final_calls
+    assert first["samples"] <= int(0.8 * SAMPLE_RATE)  # never past "dos." start
+    assert second["samples"] >= int(0.6 * SAMPLE_RATE)  # "dos." keeps its own first word
+    assert [m["text"] for m in of_type(sent, "segment")] == ["Uno.", "Dos."]

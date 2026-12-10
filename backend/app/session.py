@@ -357,10 +357,20 @@ class ListeningSession:
             return
         # The next line's first words bound the span: the end padding must never
         # swallow them, or the same words would be committed twice.
+        # Each line is bounded by the line closed right after it (R3-001); the last
+        # one by the uncommitted tail.
         pending = self._agreement.pending
-        limit_end = pending[0].start if pending else self._agreement.audio_end
-        for line in lines:
-            text = pick_text(final=await self._final_text(line, limit_end=limit_end), first=line.text)
+        tail_end = pending[0].start if pending else self._agreement.audio_end
+        for index, line in enumerate(lines):
+            limit_end = lines[index + 1].start if index + 1 < len(lines) else tail_end
+            try:
+                final = await self._final_text(line, limit_end=limit_end)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # a failed second pass never loses an agreed line (R3-002)
+                log.warning("final pass failed for line %d, keeping the first pass: %s", line.id, exc)
+                final = None
+            text = pick_text(final=final, first=line.text)
             if not text:
                 log.debug("line %d dropped, no usable text (%r)", line.id, line.text)
                 continue
@@ -369,7 +379,10 @@ class ListeningSession:
 
     async def _final_text(self, line: Line, *, limit_end: float) -> str | None:
         """Re-transcribe one closed line as a whole; ``None`` = keep the first pass."""
-        start, end = self._span(line, limit_end=limit_end)
+        span = self._span(line, limit_end=limit_end)
+        if span is None:
+            return None  # longer than one window: the first pass stands (R3-003)
+        start, end = span
         audio = self._audio.slice(start, end)
         if len(audio) < FINAL_MIN_AUDIO_S * SAMPLE_RATE:
             return None  # too short to be worth a second pass
@@ -402,16 +415,19 @@ class ListeningSession:
         self._finals.append(text)
         return text
 
-    def _span(self, line: Line, *, limit_end: float) -> tuple[float, float]:
+    def _span(self, line: Line, *, limit_end: float) -> tuple[float, float] | None:
         """Audio of a line: its own first word to its last, padded, at most one window.
 
         The padding never reaches into the audio the previous final pass already
         covered: re-hearing it would duplicate its last words in this line.
         """
         end = min(line.end + FINAL_END_PAD_S, limit_end, self._agreement.audio_end)
-        # A long line is re-heard only up to the window cap, never its whole history.
-        start = max(line.start - FINAL_START_PAD_S, self._heard_until, end - self._settings.max_window_s)
-        return min(start, end), end
+        start = max(line.start - FINAL_START_PAD_S, self._heard_until)
+        if end - start > self._settings.max_window_s:
+            # The pass could not hear the whole line (it would replace the line with
+            # its tail): `None` keeps the first-pass text.
+            return None
+        return start, end
 
     def _final_prompt(self) -> str | None:
         text = " ".join(self._finals)[-240:].strip()
