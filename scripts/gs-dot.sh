@@ -170,6 +170,15 @@ case "$cmd" in
 		cd "$ROOT/backend" && exec "$VENV/bin/python" -m app.main
 		;;
 	open)
+		# The Docker daemon already running? Attach to it with its own key instead of
+		# failing on the host key file (the container's key lives in $DATA_DIR/config).
+		if command -v docker >/dev/null 2>&1 && compose ps --status running -q 2>/dev/null | grep -q .; then
+			echo "gs-dot: el daemon de Docker ya está corriendo; me conecto a él"
+			prepare_docker
+			setup_desktop
+			cd "$ROOT/desktop"
+			GS_DOT_URL="http://127.0.0.1:${DOCKER_PORT}" GS_DOT_TOKEN_FILE="$TOKEN_FILE" exec npm start
+		fi
 		setup_python
 		setup_desktop
 		cd "$ROOT/desktop" && exec npm start
