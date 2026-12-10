@@ -91,3 +91,12 @@ and the Electron overlay can attach to a daemon running in Docker. Builds on odd
   redirected file had the key, GREEN: 0). Also GPU compose comment names the service, uid docs. Native review
   review-52dd10b12c70d61f blocked: reviewer model opencode-go returned 401 api_key_expired (user must renew the key).
   GPU profile not runnable here (no nvidia runtime).
+- **L10** (T3 live checks in the user's real environment, parent-run at b88092e, project gsdot-live, port 4440):
+  docker up (stdout to a file) exit 0, file without the key; /health 200, /api/status 401/200, foreign Origin 403;
+  container uid 1000 (app); host config dir 700 and token 600 owned by the user; key absent from docker logs;
+  transcription works on CPU `base` (quality and lag ~4 s worse than host GPU `small`), translation errors with
+  "No API key found" until an account is signed in; «Cuentas»: mode private, 44 providers, fake openai key sign-in
+  ok (secret prompt), 41 openai models listed, fake key absent from logs; down + up keeps the same key and the
+  signed-in provider, no Whisper re-download; Electron attach selftest ok (proof verified, local /proc defence
+  not visible as expected, camera denied, navigation and popups blocked); cleanup left no containers or volumes.
+  Not independent proof; GPU profile still unexercised; native review still blocked on the expired opencode-go key.
