@@ -47,3 +47,11 @@ than the same model on whole utterances. Fix the pipeline, keep Whisper `small` 
   ES mean 1.74 → 2.30–2.75 s, ES max 4.0 → 4.9–8.6 s (final pass of a long line queues behind the window). S5 lag target
   (≤ ~1 s growth) met on ES mean, slightly exceeded on EN mean (+1.1–1.4 s) and on ES worst case. Behaviour change for
   review: commas/colons/ellipsis no longer close a line (only . ? !). medium still too slow in streaming (5.7 s mean).
+- **L5** (review + fixes): native review review-29bef748368ee368 found R3-001 (batch span), R3-002/R4 (final-pass error
+  lost the line), R3-003 (tail-only final replaced an over-window line) → fixed in b2058a9; targeted validator accepted
+  them but rejected a correction regression (kept first-pass lines did not advance _heard_until / _finals) → lineage
+  ESCALATED (terminal). Regression fixed afterwards in 21cf53c with a test (181 tests), outside the review.
+  Benchmark small after 21cf53c (3 runs): EN 0.0 % (lag 2.67–2.73 / 3.06–3.12 s); ES 38.9 / 32.3 / 28.3 % (lag mean
+  2.5–3.5 s, max 7.4–8.3 s). At b2058a9: ES 33.8 / 35.4 %. ES is not reliably better than the one-pass baseline
+  (30.8 %) and varies ±5 points run to run; lag growth exceeds the ~1 s target. Open: run the final pass off the live
+  worker (R4-final-hol) to cut lag; ES test audio is 8 kHz phone speech, not the user's use case.
