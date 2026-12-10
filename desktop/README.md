@@ -44,6 +44,7 @@ Al arrancar, la app queda **oculta**: se abre con el atajo o desde la bandeja.
 
 | | |
 | :-- | :-- |
+| Al arrancar | el panel se muestra apenas carga; `GS_DOT_START_HIDDEN=1` lo deja oculto hasta usar el atajo o la bandeja |
 | Atajo global | `Control+Alt+Space` → muestra / oculta el panel (al mostrarlo, toma el foco) |
 | Bandeja | Mostrar/Ocultar panel · Abrir en el navegador · Salir |
 | Panel | Sin marco, siempre encima (nivel `screen-saver`, visible en todos los escritorios y sobre pantalla completa), redimensionable, sin entrada en la barra de tareas |

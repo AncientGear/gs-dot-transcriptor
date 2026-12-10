@@ -22,7 +22,7 @@ scripts/gs-dot.sh
 
 La primera vez crea `.venv`, instala las dependencias de Python (más las librerías CUDA si hay una GPU NVIDIA) y Electron. Después abre el dot. Las siguientes veces arranca directo.
 
-1. `Ctrl+Alt+Space` (o el ícono de la bandeja) muestra u oculta el panel.
+1. El panel aparece apenas carga. Después, `Ctrl+Alt+Space` (o el ícono de la bandeja) lo oculta y lo vuelve a mostrar. Con `GS_DOT_START_HIDDEN=1` arranca oculto.
 2. Elegí la fuente:
    - **Pestaña o sistema:** lo que suena en tu PC (reuniones, videos). En Linux la app crea el dispositivo «GS Dot system audio» con PipeWire.
    - **Micrófono.**

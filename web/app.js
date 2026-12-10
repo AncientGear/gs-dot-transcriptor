@@ -102,7 +102,9 @@ function apiFetch(path, init = {}) {
 }
 
 function authMissingMessage() {
-  return `Falta la clave de acceso. Abre esta página con #token=<clave> en la dirección; la clave está en ${KEY_FILE}.`;
+  return 'Esta página necesita la clave de acceso del dot. Para el panel de escritorio, usá Ctrl+Alt+Space '
+    + '(o el ícono de la bandeja). Para el navegador, abrila desde la bandeja → «Abrir en el navegador», '
+    + `o agregá #token=<clave> a la dirección (la clave está en ${KEY_FILE}).`;
 }
 
 function authInvalidMessage() {
@@ -110,7 +112,8 @@ function authInvalidMessage() {
 }
 
 function showAuth(title, detail) {
-  const text = detail ? `${title} ${detail}` : title;
+  // The detail usually restates the title; never show the same sentence twice.
+  const text = detail && !detail.startsWith(title) ? `${title} ${detail}` : (detail || title);
   for (const el of [ui.authSetup, ui.authPanel]) {
     if (!el) continue;
     el.textContent = text;

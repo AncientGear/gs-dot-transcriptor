@@ -151,6 +151,8 @@ async function bootstrap() {
   try {
     await loadOverlay();
     log(`panel cargado: ${sanitizeUrl(win.webContents.getURL())}`);
+    // Opened from the launcher: show the panel right away (Ctrl+Alt+Space hides/shows it later).
+    if (!SELFTEST && !process.env.GS_DOT_START_HIDDEN) showOverlay();
   } catch (err) {
     if (SELFTEST) {
       await finishSelfTest(registered, err);
