@@ -727,3 +727,22 @@ async def test_stop_reports_idle_only_after_pending_final_passes():
     assert sent[-1] == {"type": "state", "state": "idle"}
     assert [call[0] for call in tr.calls] == ["Hola mundo."]
     await session.close()
+
+
+async def test_an_unconfirmed_garbage_line_is_neither_shown_nor_committed():
+    # S4 + S7: the provisional uses the same filter as the fallback, so a line the
+    # final pass rejects never reaches the client as a dangling provisional row.
+    stt = ScriptedSTT(
+        [[("NOT", 0.0, 0.3), ("WHAT", 0.3, 0.6), ("YOUR", 0.6, 0.9)]],
+        finals=[""],
+    )
+    session, sent, tr = make_session(stt=stt)
+    await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
+    session.handle_audio(tone(1.2))
+    await until(lambda: stt.passes == 1)
+    await session.stop()
+    assert of_type(sent, "provisional") == []
+    assert of_type(sent, "segment") == []
+    assert tr.calls == []
+    await session.close()
+

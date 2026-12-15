@@ -83,6 +83,7 @@ STT_NOT_READY = {
 class _FinalJob:
     line: Line
     limit_end: float  # the next line's first word: the final span never reaches it
+    shown: str  # text already sent as ``provisional`` ("" = nothing was shown)
 
 
 @dataclass
@@ -381,13 +382,13 @@ class ListeningSession:
             draft = pick_text(final=None, first=line.text)
             if draft:
                 await self._emit_provisional(line, draft)
-            self._final_q.put_nowait(_FinalJob(line=line, limit_end=limit_end))
+            self._final_q.put_nowait(_FinalJob(line=line, limit_end=limit_end, shown=draft))
 
     async def _final_worker(self) -> None:
         while True:
             job = await self._final_q.get()
             try:
-                await self._finish_line(job.line, limit_end=job.limit_end)
+                await self._finish_line(job.line, limit_end=job.limit_end, shown=job.shown)
             except asyncio.CancelledError:
                 raise
             except Exception:  # keep finishing the next lines even if one fails
@@ -395,8 +396,13 @@ class ListeningSession:
             finally:
                 self._final_q.task_done()
 
-    async def _finish_line(self, line: Line, *, limit_end: float) -> None:
-        """Emit one closed line with its final (second-pass) text (S2)."""
+    async def _finish_line(self, line: Line, *, limit_end: float, shown: str = "") -> None:
+        """Emit one closed line with its final (second-pass) text (S2).
+
+        A line already shown as ``provisional`` always gets its ``segment``: the
+        client has no way to retract a row, so it must never be left dangling.
+        """
+
         try:
             final = await self._final_text(line, limit_end=limit_end)
         except asyncio.CancelledError:
@@ -404,7 +410,7 @@ class ListeningSession:
         except Exception as exc:  # a failed second pass never loses an agreed line (R3-002)
             log.warning("final pass failed for line %d, keeping the first pass: %s", line.id, exc)
             final = None
-        text = pick_text(final=final, first=line.text)
+        text = pick_text(final=final, first=line.text) or shown
         if final is None and text:
             # The first pass stands (error, over-window or noisy second pass): its audio
             # still counts as heard and its text as context, or the next line's final
