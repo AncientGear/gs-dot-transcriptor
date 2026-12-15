@@ -89,3 +89,8 @@ than the same model on whole utterances. Fix the pipeline, keep Whisper `small` 
   passed, full suite `186 passed`. `node --check web/app.js` OK; throwaway Node probe under $TMPDIR passed:
   reconnect (old committed row 1 + translation untouched, new provisional/segment id 1 appends and replaces
   its own row), normal provisional→segment in-place, clear button.
+- **L11** (T2 closed): native review review-433c0650baa98638 on 67d9241..c7ba44d approved, authority burned.
+  Independent re-verification: S7 met, S6 met; F2 probes 6/6 pass (fail 5/6 on fce6c8e), web probe C1–C8 pass
+  (C2 fails on fce6c8e), 186 tests. Advisories: a duplicate segment for a committed id now appends (unreachable
+  from the server); the copy button omits rows from a previous session after a reconnect. Not done: a real
+  browser check of the provisional styling; Spanish benchmark with realistic (non-phone) audio.
