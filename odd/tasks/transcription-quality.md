@@ -32,7 +32,7 @@ than the same model on whole utterances. Fix the pipeline, keep Whisper `small` 
 | ID | Specs | Route | Commit |
 | :-- | :-- | :-- | :-- |
 | T1 | S1–S6 | writer: benchmark script first (baseline numbers), then two-pass + filters, tests, re-run benchmark | 6b52342, b2058a9, 21cf53c |
-| T2 | S7, S2, S3, S5, S6 | inline: final-pass queue off the live worker, `provisional` message, web in-place replace, bench/ws_smoke report both lags | — |
+| T2 | S7, S2, S3, S5, S6 | inline: final-pass queue off the live worker, `provisional` message, web in-place replace, bench/ws_smoke report both lags | e74030b, 993c977, 67d9241 |
 
 ## Log
 
@@ -80,3 +80,12 @@ than the same model on whole utterances. Fix the pipeline, keep Whisper `small` 
   `_final_q.join()`; queued final jobs never get task_done, so stop() hangs forever (baseline completed).
   Advisories: F3 sustained backlog skips the final pass (safe fallback); F4 pre-existing start-while-stopping;
   F5 ws_smoke summary lacks the provisional lag aggregate.
+- **L10** (F1/F2/F5 fixed, 67d9241): `close()` drains every queued `_stt_q`/`_final_q`/`_tr_q` item with
+  `task_done()` after cancelling the workers, so `stop()`/`pause()` awaiting `join()` never hangs (F2); web
+  clears the `rows` id map on a new-session `hello` (old rows stay visible) and `addSegment` only replaces a
+  row still `provisional`, otherwise appends (F1); `ws_smoke.py` summary prints `provisional lag` next to
+  segment/translation lag (F5). RED on fce6c8e: new `test_close_with_queued_final_jobs_never_leaves_stop_hanging`
+  failed with `close() left stop() awaiting _final_q.join() forever` (session.py:193); GREEN: focused test
+  passed, full suite `186 passed`. `node --check web/app.js` OK; throwaway Node probe under $TMPDIR passed:
+  reconnect (old committed row 1 + translation untouched, new provisional/segment id 1 appends and replaces
+  its own row), normal provisional→segment in-place, clear button.
