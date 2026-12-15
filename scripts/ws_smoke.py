@@ -8,9 +8,10 @@ The daemon needs its access key (S2): the script reads it from the daemon's key
 file (``<config dir>/token``) unless ``--token`` or ``--token-file`` is given, and
 sends the required ``{"type":"hello","token":…}`` first.
 
-Prints the live partial line in place, every committed segment with its lag
-behind the audio it came from, and every translation with its lag behind the
-segment it belongs to. Exits after "stop" settles, printing a summary.
+Prints the live partial line in place, every provisional line and committed
+segment with its lag behind the audio it came from, and every translation with
+its lag behind the segment it belongs to. Exits after "stop" settles, printing
+a summary.
 """
 
 import argparse
@@ -84,6 +85,7 @@ async def main() -> None:
     first_partial = None
     partial_live = False
     stats = {"segments": 0, "translations": 0}
+    provisional_lags: list[float] = []
     segment_lags: list[float] = []
     translation_lags: list[float] = []
 
@@ -140,6 +142,7 @@ async def main() -> None:
             elif kind == "provisional":
                 clear_live()
                 lag = time.monotonic() - (t0 + msg["end"] / speed)
+                provisional_lags.append(lag)
                 print(f"{stamp(now)} PRV {msg['id']} ({msg['lang']}) lag={lag:+.2f}s: {msg['text']}")
             elif kind == "segment":
                 clear_live()
@@ -183,7 +186,11 @@ async def main() -> None:
     else:
         print(f"  first partial: {first_partial:.2f}s after start")
     print(f"  segments: {stats['segments']}   translations: {stats['translations']}")
-    for label, lags in (("segment lag", segment_lags), ("translation lag", translation_lags)):
+    for label, lags in (
+        ("provisional lag", provisional_lags),
+        ("segment lag", segment_lags),
+        ("translation lag", translation_lags),
+    ):
         if lags:
             print(f"  {label}: mean {sum(lags) / len(lags):+.2f}s  worst {max(lags):+.2f}s")
 

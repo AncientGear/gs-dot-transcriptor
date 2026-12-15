@@ -201,6 +201,12 @@ class ListeningSession:
         for worker in self._workers:
             with contextlib.suppress(asyncio.CancelledError):
                 await worker
+        # Workers are gone: an item still queued would keep a stop()/pause()
+        # awaiting its join() forever, so mark every one of them done.
+        for queue in (self._stt_q, self._final_q, self._tr_q):
+            while not queue.empty():
+                queue.get_nowait()
+                queue.task_done()
 
     # -- audio ------------------------------------------------------------
 

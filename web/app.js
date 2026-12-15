@@ -180,6 +180,9 @@ function onServer(msg) {
     case 'hello':
       setChip(ui.chipWs, 'ready');
       applyEngines(msg);
+      // A new daemon session restarts line ids at 1: keep the old rows visible
+      // but stop tracking them by id, or a new line would replace an old one.
+      rows.clear();
       // A reconnect is a new daemon session: the sign-in the old socket started is
       // cancelled server-side, so its flow must not linger in the UI (R4-002).
       if (authFlow) clearFlow();
@@ -1127,7 +1130,7 @@ function addSegment({ id, text, lang }, { provisional = false } = {}) {
   ui.empty.hidden = true;
   if (partialRow && partialRow.id === id) clearPartial();
   const existing = rows.get(id);
-  if (existing) {
+  if (existing && existing.src.classList.contains('provisional')) {
     // The final text of a line already shown provisionally: replace it in place.
     existing.src.querySelector('.lang').textContent = langLabel(lang);
     existing.src.querySelector('.text').textContent = text;

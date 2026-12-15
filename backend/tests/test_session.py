@@ -1,6 +1,7 @@
 """Session behaviour: readiness gate, streaming partials/segments, translation coalescing."""
 
 import asyncio
+import contextlib
 
 import numpy as np
 import pytest
@@ -745,4 +746,31 @@ async def test_an_unconfirmed_garbage_line_is_neither_shown_nor_committed():
     assert of_type(sent, "segment") == []
     assert tr.calls == []
     await session.close()
+
+
+async def test_close_with_queued_final_jobs_never_leaves_stop_hanging():
+    stt = GatedFinalSTT(
+        [[("Uno.", 0.0, 0.4), ("Dos.", 0.5, 0.9)],
+         [("Uno.", 0.0, 0.4), ("Dos.", 0.5, 0.9)]],
+        finals=["Uno.", "Dos."],
+    )
+    session, sent, _ = make_session(stt=stt)
+    await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
+    for expected in (1, 2):
+        session.handle_audio(tone(1.2))
+        await until(lambda: stt.passes == expected)
+    await until(lambda: len(of_type(sent, "provisional")) == 2)
+    await until(stt.final_started.is_set)
+    stopping = asyncio.create_task(session.stop())
+    await until(lambda: session.state == "stopping")
+    await asyncio.wait_for(session.close(), 2.0)
+    await asyncio.sleep(0.05)
+    try:
+        assert stopping.done(), "close() left stop() awaiting _final_q.join() forever"
+    finally:
+        if not stopping.done():
+            stopping.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await stopping
+    stt.gate.set()
 
