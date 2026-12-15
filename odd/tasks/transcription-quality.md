@@ -71,3 +71,12 @@ than the same model on whole utterances. Fix the pipeline, keep Whisper `small` 
   visible lag 2.03 / 1.55 s; ES WER 29.3 % / 27.3 %, final lag mean 2.29 / 1.96 s (max 8.45 / 4.62), visible lag mean
   1.73 / 1.35 s (max 8.45 / 4.05). Before (L5): EN lag 2.67–3.12 s, ES mean 2.5–3.5 s, max 7.4–8.3 s; one-pass
   baseline ES 1.74 s. Web rendering of `provisional` not checked in a browser yet.
+- **L9** (T2 review + verify): native review review-4c14bc36209e3cd9 found R3-001/R4-001 (a provisional row could be
+  left without its segment) → 993c977 (`_FinalJob.shown`, a shown line always gets its segment; test for an
+  unconfirmed all-caps line); targeted validator approved, authority burned. Independent verification (on e74030b):
+  S2, S3, S5 met; S6 unmet — **F1** blocker: web/app.js addSegment replaces any existing `rows.get(id)`, but after a
+  reconnect a new session restarts ids at 1, so a new provisional/segment overwrites an old committed row and its
+  translation (baseline appended a new row); **F2** blocker: close() cancels the workers while stop()/pause await
+  `_final_q.join()`; queued final jobs never get task_done, so stop() hangs forever (baseline completed).
+  Advisories: F3 sustained backlog skips the final pass (safe fallback); F4 pre-existing start-while-stopping;
+  F5 ws_smoke summary lacks the provisional lag aggregate.
