@@ -211,6 +211,8 @@ body.pip .panel { block-size: 100dvh; }
 #lines-src li.partial .tail { color: var(--muted); font-style: italic; }
 #lines-src li.partial .text { color: color-mix(in oklab, var(--text) 78%, var(--bg)); }
 #lines-dst li.partial .text { color: var(--muted); }
+/* closed line waiting for its final pass: first-pass text, slightly dimmed */
+#lines-src li.provisional .text { color: color-mix(in oklab, var(--text) 85%, var(--bg)); }
 
 /* Loading state: the play button says why it cannot be pressed yet. */
 .btn.play.loading { position: relative; }

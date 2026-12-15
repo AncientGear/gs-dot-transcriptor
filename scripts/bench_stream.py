@@ -7,7 +7,8 @@ that matter for the two-pass pipeline (odd/tasks/transcription-quality.md, S5):
 * **WER** of the joined ``segment`` texts against the reference transcript
   (lowercase, punctuation stripped keeping áéíóúüñ, word-level Levenshtein — L2);
 * **lag** of every committed line: when it arrived minus when its audio had been
-  played (``arrival - (audio_start + end)``).
+  played (``arrival - (audio_start + end)``) — the final ``segment`` lag and the
+  *visible* lag, when the line first appeared (``provisional`` or ``segment``, S7).
 
 Clips are prepared once into a cache dir (default ``~/.cache/gs-dot-bench``,
 ``--cache-dir`` or ``$GS_DOT_BENCH_CACHE`` to override):
@@ -287,6 +288,7 @@ async def stream(url: str, token: str, pcm: bytes, *, source_lang: str) -> dict:
     data = pcm + silence(TRAILING_SILENCE_S)
     t0: list[float] = []
     segments: list[dict] = []
+    shown: dict[int, float] = {}  # line id -> lag when it first appeared (provisional or segment)
     errors: list[str] = []
     partials = 0
 
@@ -322,15 +324,20 @@ async def stream(url: str, token: str, pcm: bytes, *, source_lang: str) -> dict:
                 msg = json.loads(raw)
                 kind = msg.get("type")
                 now = time.monotonic()
-                if kind == "segment":
+                if kind == "provisional":
+                    heard_at = (t0[0] if t0 else now) + float(msg["end"])
+                    shown.setdefault(msg["id"], now - heard_at)
+                elif kind == "segment":
                     # The audio at offset ``end`` had been played at t0 + end (1x).
                     heard_at = (t0[0] if t0 else now) + float(msg["end"])
+                    shown.setdefault(msg["id"], now - heard_at)
                     segments.append(
                         {
                             "id": msg["id"],
                             "text": msg["text"],
                             "end": float(msg["end"]),
                             "lag": now - heard_at,
+                            "shown_lag": shown[msg["id"]],
                         }
                     )
                 elif kind == "partial":
@@ -383,12 +390,15 @@ async def offline(pcm: bytes, reference: str, *, model: str, device: str) -> dic
 def report(lang: str, result: dict, reference: str, off: dict | None) -> dict:
     text = " ".join(segment["text"] for segment in result["segments"]).strip()
     lags = [segment["lag"] for segment in result["segments"]]
+    shown = [segment["shown_lag"] for segment in result["segments"]]
     row = {
         "lang": lang,
         "segments": len(result["segments"]),
         "wer": wer(reference, text),
         "lag_mean": sum(lags) / len(lags) if lags else None,
         "lag_max": max(lags) if lags else None,
+        "shown_mean": sum(shown) / len(shown) if shown else None,
+        "shown_max": max(shown) if shown else None,
         "audio_s": result["audio_s"],
         "wall_s": result["wall_s"],
         "text": text,
@@ -401,6 +411,7 @@ def report(lang: str, result: dict, reference: str, off: dict | None) -> dict:
     if lags:
         print(f"[{lang}] lag: media {row['lag_mean']:+.2f}s  peor {row['lag_max']:+.2f}s")
         print(f"[{lang}] lags: " + " ".join(f"{lag:.1f}" for lag in lags))
+        print(f"[{lang}] lag visible (provisional): media {row['shown_mean']:+.2f}s  peor {row['shown_max']:+.2f}s")
     else:
         print(f"[{lang}] lag: sin segmentos")
     if off is not None:
@@ -415,14 +426,16 @@ def report(lang: str, result: dict, reference: str, off: dict | None) -> dict:
 def summary(rows: list[dict], *, model: str, device: str) -> None:
     print("\n== resumen ==")
     print(f"modelo={model} device={device}")
-    print(f"{'lang':<5}{'segs':>5}{'WER':>8}{'lag med':>9}{'lag max':>9}   offline")
+    print(f"{'lang':<5}{'segs':>5}{'WER':>8}{'lag med':>9}{'lag max':>9}{'vis med':>9}{'vis max':>9}   offline")
     for row in rows:
         mean = f"{row['lag_mean']:.2f}s" if row["lag_mean"] is not None else "—"
         worst = f"{row['lag_max']:.2f}s" if row["lag_max"] is not None else "—"
+        vis = f"{row['shown_mean']:.2f}s" if row["shown_mean"] is not None else "—"
+        vis_max = f"{row['shown_max']:.2f}s" if row["shown_max"] is not None else "—"
         off = "—"
         if row["offline"]:
             off = f"{row['offline']['greedy'] * 100:.1f}% / {row['offline']['beam5'] * 100:.1f}%"
-        print(f"{row['lang']:<5}{row['segments']:>5}{row['wer'] * 100:>7.1f}%{mean:>9}{worst:>9}   {off}")
+        print(f"{row['lang']:<5}{row['segments']:>5}{row['wer'] * 100:>7.1f}%{mean:>9}{worst:>9}{vis:>9}{vis_max:>9}   {off}")
 
 
 async def run(args) -> None:

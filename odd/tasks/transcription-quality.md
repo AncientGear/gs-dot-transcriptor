@@ -19,6 +19,11 @@ than the same model on whole utterances. Fix the pipeline, keep Whisper `small` 
   through the real daemon at 1x, English JFK + Spanish MINDS-14 clips) so before/after can be compared; target: English
   streaming WER close to the offline result (0 %), Spanish not worse than offline + a few points, confirmed-line lag
   growing by at most ~1 s.
+- **S7** — Lower perceived lag (L6/L7): a closed line shows at once with its first-pass text as a new `provisional`
+  message (`{type, id, text, lang, start, end}`), not translated; the final pass runs in its own queue, off the live
+  worker, and its `segment` (same id) replaces the provisional text in place; translation still uses only the final
+  text (S3); `stop` reports idle only after every pending final and its translation. Old clients that ignore
+  `provisional` keep working on `segment` alone.
 - **S6** — Preserve: play/pause/stop, EN/ES, partial/segment/translation protocol (clients keep working), readiness gate,
   coalesced translation, host and Docker modes, all existing tests.
 
@@ -26,7 +31,8 @@ than the same model on whole utterances. Fix the pipeline, keep Whisper `small` 
 
 | ID | Specs | Route | Commit |
 | :-- | :-- | :-- | :-- |
-| T1 | S1–S6 | writer: benchmark script first (baseline numbers), then two-pass + filters, tests, re-run benchmark | — |
+| T1 | S1–S6 | writer: benchmark script first (baseline numbers), then two-pass + filters, tests, re-run benchmark | 6b52342, b2058a9, 21cf53c |
+| T2 | S7, S2, S3, S5, S6 | inline: final-pass queue off the live worker, `provisional` message, web in-place replace, bench/ws_smoke report both lags | — |
 
 ## Log
 
@@ -55,3 +61,13 @@ than the same model on whole utterances. Fix the pipeline, keep Whisper `small` 
   2.5–3.5 s, max 7.4–8.3 s). At b2058a9: ES 33.8 / 35.4 %. ES is not reliably better than the one-pass baseline
   (30.8 %) and varies ±5 points run to run; lag growth exceeds the ~1 s target. Open: run the final pass off the live
   worker (R4-final-hol) to cut lag; ES test audio is 8 kHz phone speech, not the user's use case.
+- **L6** (parent finding): moving the final pass off the live worker alone barely cuts lag — one Whisper instance with a
+  threading lock (backend/app/stt/local_whisper.py:41) serialises live and final passes anyway; what cuts the lag the
+  user sees is showing the line immediately and correcting it in place.
+- **L7** (user decision): "Línea provisional + corrección (recomendado)".
+- **L8** (T2 result): `provisional` message + final pass in its own worker (`_final_q`; pause and stop join it),
+  web replaces the provisional row in place, bench reports final and visible lag, ws_smoke prints PRV. 184 tests
+  (3 new, RED on the base session.py). Benchmark small, GTX 1650, 2 runs: EN WER 0.0 % / 0.0 %, final lag 2.57 / 2.20 s,
+  visible lag 2.03 / 1.55 s; ES WER 29.3 % / 27.3 %, final lag mean 2.29 / 1.96 s (max 8.45 / 4.62), visible lag mean
+  1.73 / 1.35 s (max 8.45 / 4.05). Before (L5): EN lag 2.67–3.12 s, ES mean 2.5–3.5 s, max 7.4–8.3 s; one-pass
+  baseline ES 1.74 s. Web rendering of `provisional` not checked in a browser yet.

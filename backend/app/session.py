@@ -4,11 +4,11 @@ Pipeline::
 
     PCM frames ─▶ rolling window + energy VAD ─▶ STT pass (executor, never two at once)
                                              └─▶ LocalAgreement ─┬─▶ "partial"  (unstable tail)
-                                                                 └─▶ line closed
+                                                                 └─▶ line closed ─▶ "provisional"
                                                                         │
-                                              final STT pass (whole line, beam 5)
+                                   final worker: STT pass (whole line, beam 5)
                                                                         │
-                                                                   "segment"
+                                                                   "segment"  (same id, replaces it)
                                                                         └─▶ translator worker
                                                                               ├─▶ "translation_delta"
                                                                               └─▶ "translation"
@@ -19,14 +19,19 @@ Design notes
   finally keeps is a whole-line re-transcription of the line's own audio with
   beam search, the line's language and the previous line as ``initial_prompt``.
   Translation (S3) only ever sees that final text.
+* Provisional lines (S7): a closed line is sent at once as ``provisional`` with
+  its first-pass text, and the final pass runs in its own worker, so the live
+  worker never waits for it. The ``segment`` with the same id replaces it; a
+  client that ignores ``provisional`` still gets every line from ``segment``.
+  Final passes run one at a time and in line order (``_heard_until`` and the
+  prompt context depend on the previous line).
 * Anti-hallucination (S4): no live pass on less than ``min_pass_audio_s`` of new
   speech; passes whisper marks as no-speech / very low confidence / highly
   repetitive are ignored, and garbage lines are dropped before anything is
   committed or translated.
 * A pass is never queued twice: new audio while a pass runs just makes the next
-  pass take a larger window, so a slow model cannot build a backlog. A final
-  pass runs inside the same worker, so it also blocks at most one queued live
-  pass -- finals therefore have priority for free.
+  pass take a larger window, so a slow model cannot build a backlog. Live and
+  final passes share one model; a local model serialises them on its own lock.
 * Transcription runs in the default executor, so the event loop keeps receiving
   audio (and delivering translations) while the model works.
 * Committed lines go to a single translator worker. Lines committed while a
@@ -75,6 +80,12 @@ STT_NOT_READY = {
 
 
 @dataclass
+class _FinalJob:
+    line: Line
+    limit_end: float  # the next line's first word: the final span never reaches it
+
+
+@dataclass
 class _Line:
     id: int
     text: str
@@ -115,10 +126,12 @@ class ListeningSession:
         self._last_pass_end = 0.0
         self._flush_queued = False
         self._stt_q: asyncio.Queue[str] = asyncio.Queue()
+        self._final_q: asyncio.Queue[_FinalJob] = asyncio.Queue()
         self._tr_q: asyncio.Queue[_Line] = asyncio.Queue()
         self._history: deque[str] = deque(maxlen=CONTEXT_LINES)
         self._workers = [
             asyncio.create_task(self._stt_worker()),
+            asyncio.create_task(self._final_worker()),
             asyncio.create_task(self._translate_worker()),
         ]
 
@@ -137,6 +150,7 @@ class ListeningSession:
             if self.state == LISTENING:
                 await self._set_state(PAUSED)  # drop frames still in flight
                 await self._request_flush()
+                await self._final_q.join()  # a paused client sees the line's final text
                 self._vad.reset()
         elif kind == "resume":
             if self.state == PAUSED:
@@ -174,7 +188,8 @@ class ListeningSession:
             return
         await self._set_state(STOPPING)
         await self._request_flush()
-        # Let every committed line finish translating before reporting idle.
+        # Every closed line gets its final pass, then its translation, before idle.
+        await self._final_q.join()
         await self._tr_q.join()
         self._reset_stream()
         await self._set_state(IDLE)
@@ -352,36 +367,55 @@ class ListeningSession:
     # -- second pass -----------------------------------------------------
 
     async def _close_lines(self, lines: list[Line]) -> None:
-        """Emit every line that just closed with its final (second-pass) text (S2)."""
+        """Show every line that just closed now, and queue its final pass (S2, S7)."""
         if not lines:
             return
         # The next line's first words bound the span: the end padding must never
         # swallow them, or the same words would be committed twice.
         # Each line is bounded by the line closed right after it (R3-001); the last
-        # one by the uncommitted tail.
+        # one by the uncommitted tail. Both are fixed now, while the live state is.
         pending = self._agreement.pending
         tail_end = pending[0].start if pending else self._agreement.audio_end
         for index, line in enumerate(lines):
             limit_end = lines[index + 1].start if index + 1 < len(lines) else tail_end
+            draft = pick_text(final=None, first=line.text)
+            if draft:
+                await self._emit_provisional(line, draft)
+            self._final_q.put_nowait(_FinalJob(line=line, limit_end=limit_end))
+
+    async def _final_worker(self) -> None:
+        while True:
+            job = await self._final_q.get()
             try:
-                final = await self._final_text(line, limit_end=limit_end)
+                await self._finish_line(job.line, limit_end=job.limit_end)
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:  # a failed second pass never loses an agreed line (R3-002)
-                log.warning("final pass failed for line %d, keeping the first pass: %s", line.id, exc)
-                final = None
-            text = pick_text(final=final, first=line.text)
-            if final is None and text:
-                # The first pass stands (error, over-window or noisy second pass): its audio
-                # still counts as heard and its text as context, or the next line's final
-                # pass would re-hear this tail and lose the prompt.
-                self._heard_until = max(self._heard_until, min(line.end + FINAL_END_PAD_S, limit_end))
-                self._finals.append(text)
-            if not text:
-                log.debug("line %d dropped, no usable text (%r)", line.id, line.text)
-                continue
-            log.debug("line %d closed: %r", line.id, text)
-            await self._emit_line(line, text)
+            except Exception:  # keep finishing the next lines even if one fails
+                log.exception("closing line %d failed", job.line.id)
+            finally:
+                self._final_q.task_done()
+
+    async def _finish_line(self, line: Line, *, limit_end: float) -> None:
+        """Emit one closed line with its final (second-pass) text (S2)."""
+        try:
+            final = await self._final_text(line, limit_end=limit_end)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # a failed second pass never loses an agreed line (R3-002)
+            log.warning("final pass failed for line %d, keeping the first pass: %s", line.id, exc)
+            final = None
+        text = pick_text(final=final, first=line.text)
+        if final is None and text:
+            # The first pass stands (error, over-window or noisy second pass): its audio
+            # still counts as heard and its text as context, or the next line's final
+            # pass would re-hear this tail and lose the prompt.
+            self._heard_until = max(self._heard_until, min(line.end + FINAL_END_PAD_S, limit_end))
+            self._finals.append(text)
+        if not text:
+            log.debug("line %d dropped, no usable text (%r)", line.id, line.text)
+            return
+        log.debug("line %d closed: %r", line.id, text)
+        await self._emit_line(line, text)
 
     async def _final_text(self, line: Line, *, limit_end: float) -> str | None:
         """Re-transcribe one closed line as a whole; ``None`` = keep the first pass."""
@@ -389,6 +423,11 @@ class ListeningSession:
         if span is None:
             return None  # longer than one window: the first pass stands (R3-003)
         start, end = span
+        if start < self._audio.start:
+            # The final pass fell so far behind that this audio is gone: a cut
+            # span would replace the line with its tail, so the first pass stands.
+            log.warning("final pass line=%d skipped, audio %.2f already dropped", line.id, start)
+            return None
         audio = self._audio.slice(start, end)
         if len(audio) < FINAL_MIN_AUDIO_S * SAMPLE_RATE:
             return None  # too short to be worth a second pass
@@ -438,6 +477,18 @@ class ListeningSession:
     def _final_prompt(self) -> str | None:
         text = " ".join(self._finals)[-240:].strip()
         return text or None
+
+    async def _emit_provisional(self, line: Line, text: str) -> None:
+        await self._send(
+            {
+                "type": "provisional",
+                "id": line.id,
+                "text": text,
+                "lang": self._wire_lang(line.lang),
+                "start": round(line.start, 2),
+                "end": round(line.end, 2),
+            }
+        )
 
     async def _emit_line(self, line: Line, text: str) -> None:
         await self._send(

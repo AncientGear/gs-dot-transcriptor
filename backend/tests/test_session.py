@@ -631,3 +631,99 @@ async def test_a_kept_first_pass_still_becomes_context_for_the_next_line():
 
     assert [m["text"] for m in of_type(sent, "segment")] == ["uno.", "Dos."]
     assert stt.final_calls[1]["prompt"] == "uno."  # the kept line is the next line's context
+
+
+# -- S7: provisional line, final pass off the live worker ---------------------
+
+
+class GatedFinalSTT(ScriptedSTT):
+    """The final pass waits on a gate, so a test can look at the session meanwhile."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        import threading
+
+        self.gate = threading.Event()
+        self.final_started = threading.Event()
+
+    def transcribe_final(self, audio, *, language=None, initial_prompt=None):
+        self.final_started.set()
+        self.gate.wait(timeout=5)
+        return super().transcribe_final(audio, language=language, initial_prompt=initial_prompt)
+
+
+async def test_a_closed_line_shows_provisionally_before_its_final_pass():
+    stt = GatedFinalSTT(
+        [
+            [("Hola", 0.0, 0.3), ("mundo.", 0.3, 0.6)],
+            [("Hola", 0.0, 0.3), ("mundo.", 0.3, 0.6)],
+        ],
+        finals=["Hola, mundo."],
+    )
+    session, sent, tr = make_session(stt=stt)
+    await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
+    for expected in (1, 2):
+        session.handle_audio(tone(1.2))
+        await until(lambda: stt.passes == expected)
+    await until(lambda: of_type(sent, "provisional"))
+    await until(stt.final_started.is_set)
+    provisional = of_type(sent, "provisional")[0]
+    assert provisional == {"type": "provisional", "id": 1, "text": "Hola mundo.", "lang": "en", "start": 0.0, "end": 0.6}
+    assert of_type(sent, "segment") == []  # the final pass is still running
+    assert tr.calls == []  # S3: a provisional line is never translated
+
+    stt.gate.set()
+    await until(lambda: of_type(sent, "translation"))
+    segment = of_type(sent, "segment")[0]
+    assert segment["id"] == 1 and segment["text"] == "Hola, mundo."
+    assert [call[0] for call in tr.calls] == ["Hola, mundo."]
+    kinds = [m["type"] for m in sent if m["type"] in ("provisional", "segment", "translation")]
+    assert kinds == ["provisional", "segment", "translation"]
+    await session.stop()
+    await session.close()
+
+
+async def test_live_passes_keep_running_while_a_final_pass_is_busy():
+    stt = GatedFinalSTT(
+        [
+            [("Uno", 0.0, 0.3), ("uno.", 0.3, 0.6)],
+            [("Uno", 0.0, 0.3), ("uno.", 0.3, 0.6), ("dos", 1.5, 1.8)],
+            [("dos", 0.9, 1.2), ("tres", 1.2, 1.5)],
+        ],
+        finals=["Uno, uno."],
+    )
+    session, sent, _ = make_session(stt=stt)
+    await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
+    for expected in (1, 2):
+        session.handle_audio(tone(1.2))
+        await until(lambda: stt.passes == expected)
+    await until(stt.final_started.is_set)
+    session.handle_audio(tone(1.2))
+    await until(lambda: stt.passes == 3)  # not blocked behind the final pass
+    await until(lambda: any(m.get("stable") == "dos" for m in of_type(sent, "partial")))
+    assert of_type(sent, "segment") == []
+    stt.gate.set()
+    await session.stop()
+    await session.close()
+
+
+async def test_stop_reports_idle_only_after_pending_final_passes():
+    stt = GatedFinalSTT(
+        [[("Hola", 0.0, 0.3), ("mundo", 0.3, 0.6)]],
+        finals=["Hola mundo."],
+    )
+    session, sent, tr = make_session(stt=stt)
+    await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
+    session.handle_audio(tone(1.2))
+    await until(lambda: stt.passes == 1)
+    stopping = asyncio.create_task(session.stop())
+    await until(stt.final_started.is_set)
+    await asyncio.sleep(0.05)
+    assert session.state == "stopping"
+    stt.gate.set()
+    await stopping
+    kinds = [m["type"] for m in sent if m["type"] in ("provisional", "segment", "translation", "state")]
+    assert kinds[-4:] == ["provisional", "segment", "translation", "state"]
+    assert sent[-1] == {"type": "state", "state": "idle"}
+    assert [call[0] for call in tr.calls] == ["Hola mundo."]
+    await session.close()

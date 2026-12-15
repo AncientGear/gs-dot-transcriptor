@@ -137,6 +137,10 @@ async def main() -> None:
                     first_partial = now
                 text = " ".join(part for part in (msg.get("stable"), msg.get("text")) if part)
                 show_live(text)
+            elif kind == "provisional":
+                clear_live()
+                lag = time.monotonic() - (t0 + msg["end"] / speed)
+                print(f"{stamp(now)} PRV {msg['id']} ({msg['lang']}) lag={lag:+.2f}s: {msg['text']}")
             elif kind == "segment":
                 clear_live()
                 stats["segments"] += 1

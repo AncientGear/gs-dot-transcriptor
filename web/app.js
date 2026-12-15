@@ -205,6 +205,9 @@ function onServer(msg) {
     case 'partial':
       updatePartial(msg);
       break;
+    case 'provisional':
+      addSegment(msg, { provisional: true });
+      break;
     case 'segment':
       addSegment(msg);
       break;
@@ -1078,7 +1081,9 @@ function onAuthDone(msg) {
 // ---------------------------------------------------------------- captions
 // A line lives in the DOM while it is being spoken ("partial": the stable
 // prefix in normal type plus the volatile tail dimmed) and turns into a
-// committed "segment" row when the server closes it at punctuation or a pause.
+// "provisional" row (first-pass text, dimmed) when the server closes it at
+// punctuation or a pause, then into the committed "segment" row: the final
+// pass replaces the provisional text in place (same id).
 function langLabel(lang) {
   return LANG_LABEL[lang] ?? (lang && lang !== 'auto' ? lang : '·');
 }
@@ -1118,14 +1123,24 @@ function clearPartial() {
   partialRow = null;
 }
 
-function addSegment({ id, text, lang }) {
+function addSegment({ id, text, lang }, { provisional = false } = {}) {
   ui.empty.hidden = true;
   if (partialRow && partialRow.id === id) clearPartial();
+  const existing = rows.get(id);
+  if (existing) {
+    // The final text of a line already shown provisionally: replace it in place.
+    existing.src.querySelector('.lang').textContent = langLabel(lang);
+    existing.src.querySelector('.text').textContent = text;
+    existing.src.classList.toggle('provisional', provisional);
+    follow();
+    return;
+  }
   const src = document.createElement('li');
   src.dataset.id = id;
   src.innerHTML = '<span class="lang"></span><span class="text"></span>';
   src.querySelector('.lang').textContent = langLabel(lang);
   src.querySelector('.text').textContent = text;
+  if (provisional) src.classList.add('provisional');
 
   const dst = document.createElement('li');
   dst.dataset.id = id;
