@@ -146,8 +146,10 @@ class RevalidatedStaticFiles(StaticFiles):
     running an old panel after an update; a 304 keeps reloads cheap.
     """
 
-    def file_response(self, *args, **kwargs):
-        response = super().file_response(*args, **kwargs)
+    # get_response is a coroutine in every Starlette version (file_response is
+    # not async in some), so the header is set after awaiting it.
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
         response.headers["Cache-Control"] = "no-cache"
         return response
 
