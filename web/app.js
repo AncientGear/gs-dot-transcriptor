@@ -1172,10 +1172,23 @@ function groupIds(msg) {
   return Array.isArray(msg.ids) && msg.ids.length ? msg.ids : [msg.id];
 }
 
+// Lines translated together share ONE translation row (the last id's): the
+// other rows of the group leave the translation column instead of leaving gaps.
+function foldGroup(ids) {
+  for (const id of ids.slice(0, -1)) {
+    const merged = rows.get(id);
+    if (!merged || merged.folded) continue;
+    merged.dst.remove();
+    merged.folded = true;
+  }
+}
+
 function appendTranslation(msg) {
   const ids = groupIds(msg);
+  foldGroup(ids);
   const row = rows.get(ids[ids.length - 1]);
   if (!row) return;
+  row.dst.classList.remove('pending');
   row.dst.querySelector('.text').textContent += msg.delta;
   follow();
 }
@@ -1183,13 +1196,7 @@ function appendTranslation(msg) {
 function setTranslation(msg) {
   const ids = groupIds(msg);
   const last = ids[ids.length - 1];
-  for (const id of ids.slice(0, -1)) {
-    const merged = rows.get(id);
-    if (!merged) continue;
-    merged.dst.className = 'merged';
-    merged.dst.title = 'Traducida junto con la línea siguiente';
-    merged.dst.querySelector('.text').textContent = '⋯';
-  }
+  foldGroup(ids);
   const row = rows.get(last);
   if (!row) return;
   row.dst.className = msg.skipped ? 'same' : '';
@@ -1198,7 +1205,9 @@ function setTranslation(msg) {
 }
 
 function markTranslationError(msg) {
-  for (const id of groupIds(msg)) {
+  const ids = groupIds(msg);
+  foldGroup(ids);
+  for (const id of ids.slice(-1)) {
     const row = rows.get(id);
     if (!row) continue;
     row.dst.className = 'failed';
@@ -1220,7 +1229,10 @@ for (const list of [ui.linesSrc, ui.linesDst]) {
 
 function transcriptText() {
   const lines = [...rows.values()].map(
-    ({ src, dst }) => `${src.querySelector('.text').textContent}\n→ ${dst.querySelector('.text').textContent}`,
+    ({ src, dst, folded }) =>
+      folded
+        ? src.querySelector('.text').textContent
+        : `${src.querySelector('.text').textContent}\n→ ${dst.querySelector('.text').textContent}`,
   );
   if (partialRow) {
     const spoken = partialRow.src.querySelector('.text').textContent;

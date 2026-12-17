@@ -199,10 +199,12 @@ body.pip .panel { block-size: 100dvh; }
 .lines li .text { color: color-mix(in oklab, var(--text) 82%, var(--bg)); }
 #lines-dst li .text { color: var(--accent-2); }
 #lines-dst li:last-child .text { color: var(--accent); }
-#lines-dst li.pending .text::after { content: "…"; color: var(--muted); }
+/* Lines waiting for their translation: one "traduciendo…" marker for all of
+   them, never a column of empty rows (they may be translated as one group). */
+#lines-dst li.pending .text::after { content: "traduciendo…"; color: var(--muted); font-style: italic; }
+#lines-dst li.pending ~ li.pending { display: none; }
 #lines-dst li.same .text { font-style: italic; }
 #lines-dst li.failed .text { color: var(--bad); font-size: .85rem; }
-#lines-dst li.merged .text { color: var(--muted); }
 
 /* The line being spoken: the stable prefix in normal type, the volatile tail
    dimmed and italic, and a placeholder on the translation side to keep the
