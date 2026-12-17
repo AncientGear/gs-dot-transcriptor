@@ -338,8 +338,13 @@ async function refreshDevices({ unlock = false } = {}) {
 }
 
 async function openStream(kind) {
-  const audioConstraints = () => {
-    const audio = { channelCount: 1, echoCancellation: false, noiseSuppression: true, autoGainControl: true };
+  // A microphone benefits from noise suppression and auto gain; system audio
+  // is already clean, and the same processing mangles it until Whisper's VAD
+  // drops it as "not speech" (same constraints as the tab-capture path below).
+  const audioConstraints = ({ raw = false } = {}) => {
+    const audio = raw
+      ? { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+      : { channelCount: 1, echoCancellation: false, noiseSuppression: true, autoGainControl: true };
     if (deviceId) audio.deviceId = { exact: deviceId };
     return audio;
   };
@@ -354,7 +359,9 @@ async function openStream(kind) {
     const chosen = deviceId || systemDevice()?.deviceId || '';
     try {
       return await navigator.mediaDevices.getUserMedia({
-        audio: chosen ? { ...audioConstraints(), deviceId: { exact: chosen } } : audioConstraints(),
+        audio: chosen
+          ? { ...audioConstraints({ raw: true }), deviceId: { exact: chosen } }
+          : audioConstraints({ raw: true }),
       });
     } catch (err) {
       if (err.name === 'NotAllowedError') throw err;
