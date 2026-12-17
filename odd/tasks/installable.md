@@ -32,8 +32,8 @@ the browser. Builds on main @ 89095fd.
 
 | ID | Specs | Route | Commit |
 | :-- | :-- | :-- | :-- |
-| T1 | S2, S3, S6, S7 | writer: `install.sh` + `gs-dot` CLI skeleton (config file, setup wizard + flags, status/update/uninstall, mode dispatch), shell tests | 1027487 |
-| T2 | S4, S6 | writer after T1: daemon mode (venv/CUDA detection, systemd user unit / launchd agent, start/stop/logs/status, UI URL) | pending (parent commit) |
+| T1 | S2, S3, S6, S7 | writer: `install.sh` + `gs-dot` CLI skeleton (config file, setup wizard + flags, status/update/uninstall, mode dispatch), shell tests | 1027487, 0cdfea0 |
+| T2 | S4, S6 | writer after T1: daemon mode (venv/CUDA detection, systemd user unit / launchd agent, start/stop/logs/status, UI URL) | 458233f |
 | T3 | S4, S5, S6 | writer after T1, parallel with T2: docker mode on the GHCR image (compose, GPU profile) + GHCR publish workflow | — |
 | T4 | S1–S7 | inline: README install section, end-to-end check on this machine | — |
 
