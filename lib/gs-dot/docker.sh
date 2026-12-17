@@ -20,3 +20,7 @@ docker_logs() {
 	printf 'gs-dot: modo docker todavía no implementado\n' >&2
 	exit 2
 }
+
+docker_remove() {
+	return 0
+}

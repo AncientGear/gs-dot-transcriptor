@@ -85,6 +85,10 @@ fi
 chmod +x "$APP_DIR/bin/gs-dot" 2>/dev/null || true
 
 mkdir -p "$BIN_DIR" || err "no pude crear $BIN_DIR"
+if [ -e "$BIN_DIR/gs-dot" ] && [ ! -L "$BIN_DIR/gs-dot" ]; then
+	# Never overwrite a command the user put there themselves.
+	err "ya existe $BIN_DIR/gs-dot y no es un enlace del instalador; movelo o borralo y volvé a correr el instalador"
+fi
 ln -sf "$APP_DIR/bin/gs-dot" "$BIN_DIR/gs-dot" || err "no pude crear el enlace $BIN_DIR/gs-dot"
 
 case ":${PATH:-}:" in

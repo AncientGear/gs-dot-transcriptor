@@ -85,7 +85,7 @@ is_whisper_model() {
 }
 is_port() {
 	case "$1" in
-		''|*[!0-9]*) return 1 ;;
+		''|*[!0-9]*|0*|??????*) return 1 ;;
 	esac
 	[ "$1" -ge 1 ] && [ "$1" -le 65535 ]
 }
@@ -390,8 +390,8 @@ cmd_uninstall() {
 	if [ -f "$GS_DOT_INSTALL_ENV" ]; then
 		if load_config 2>/dev/null; then
 			case "${MODE:-}" in
-				daemon) ( daemon_stop ) >/dev/null 2>&1 || true ;;
-				docker) ( docker_stop ) >/dev/null 2>&1 || true ;;
+				daemon) ( daemon_stop; daemon_remove ) >/dev/null 2>&1 || true ;;
+				docker) ( docker_stop; docker_remove ) >/dev/null 2>&1 || true ;;
 			esac
 		fi
 	fi
@@ -399,8 +399,12 @@ cmd_uninstall() {
 	if [ -d "$GS_DOT_APP_DIR" ] || [ -L "$GS_DOT_APP_DIR" ]; then
 		rm -rf "$GS_DOT_APP_DIR"
 	fi
-	if [ -L "$GS_DOT_BIN_DIR/gs-dot" ] || [ -e "$GS_DOT_BIN_DIR/gs-dot" ]; then
+	# Only our own link goes: a file or a link to something else at that path
+	# belongs to the user and stays.
+	if [ -L "$GS_DOT_BIN_DIR/gs-dot" ] && [ "$(readlink "$GS_DOT_BIN_DIR/gs-dot")" = "$GS_DOT_APP_DIR/bin/gs-dot" ]; then
 		rm -f "$GS_DOT_BIN_DIR/gs-dot"
+	elif [ -e "$GS_DOT_BIN_DIR/gs-dot" ] || [ -L "$GS_DOT_BIN_DIR/gs-dot" ]; then
+		printf 'gs-dot: aviso: dejo %s: no es el enlace que creó el instalador\n' "$GS_DOT_BIN_DIR/gs-dot" >&2
 	fi
 	rmdir "$GS_DOT_HOME" 2>/dev/null || true
 	rmdir "$GS_DOT_BIN_DIR" 2>/dev/null || true

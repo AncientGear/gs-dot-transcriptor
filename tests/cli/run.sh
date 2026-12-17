@@ -146,16 +146,7 @@ set -e
 [ ! -e "$H3/.config/gs-dot" ] || fail "invalid setup created config dir"
 pass "invalid setup on fresh home creates nothing"
 
-# --- mode dispatch to stubs --------------------------------------------------
-for sub in start stop status logs; do
-	set +e
-	run_gs "$H2" "$sub" >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
-	rc=$?
-	set -e
-	[ "$rc" -eq 2 ] || fail "daemon $sub expected exit 2, got $rc"
-	assert_eq "$(cat "$TMP_ROOT/err")" "gs-dot: modo daemon todavía no implementado" "daemon $sub message"
-done
-pass "daemon commands reach their stub"
+# --- mode dispatch (daemon mode itself: tests/cli/daemon.sh) -----------------
 
 run_gs "$H2" setup --mode docker </dev/null >/dev/null 2>&1
 set +e
