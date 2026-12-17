@@ -1,0 +1,197 @@
+#!/bin/sh
+# CLI and installer tests for gs-dot (T1). POSIX sh, no external runner.
+set -eu
+
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+unset XDG_CONFIG_HOME GS_DOT_HOME GS_DOT_BIN_DIR GS_DOT_REPO GS_DOT_REF || true
+TMP_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/gs-dot-cli-tests.XXXXXX")
+trap 'rm -rf "$TMP_ROOT"' 0 1 2 15
+
+fail() {
+	printf 'FAIL: %s\n' "$*" >&2
+	exit 1
+}
+pass() { printf 'ok - %s\n' "$*"; }
+
+assert_eq() {
+	[ "$1" = "$2" ] || fail "$3: expected [$2], got [$1]"
+}
+assert_contains() {
+	case "$1" in
+		*"$2"*) ;;
+		*) fail "$3: expected to contain [$2], got [$1]" ;;
+	esac
+}
+file_mode() {
+	if stat -c %a "$1" >/dev/null 2>&1; then
+		stat -c %a "$1"
+	else
+		stat -f %Lp "$1"
+	fi
+}
+assert_mode() {
+	got=$(file_mode "$1")
+	[ "$got" = "$2" ] || fail "$3: mode of $1 expected $2, got $got"
+}
+new_home() {
+	h="$TMP_ROOT/home.$1"
+	mkdir -p "$h"
+	printf '%s' "$h"
+}
+run_install() {
+	HOME="$1" GS_DOT_SOURCE="$ROOT" sh "$ROOT/install.sh" 2>&1
+}
+run_gs() {
+	home=$1
+	shift
+	HOME="$home" "$home/.local/bin/gs-dot" "$@"
+}
+
+# --- install, link and idempotent re-install ---------------------------------
+H1=$(new_home install)
+if ! out=$(run_install "$H1"); then
+	fail "install exited non-zero: $out"
+fi
+[ -d "$H1/.local/share/gs-dot/app" ] || fail "install did not create app dir"
+[ -x "$H1/.local/share/gs-dot/app/bin/gs-dot" ] || fail "installed gs-dot not executable"
+[ -L "$H1/.local/bin/gs-dot" ] || fail "install did not create bin symlink"
+assert_eq "$(readlink "$H1/.local/bin/gs-dot")" "$H1/.local/share/gs-dot/app/bin/gs-dot" "bin symlink target"
+assert_contains "$out" "gs-dot setup" "install next step"
+assert_contains "$out" "PATH" "install warns when bin dir is not on PATH"
+pass "install creates app dir and bin link"
+
+if ! out=$(run_install "$H1"); then
+	fail "re-install exited non-zero: $out"
+fi
+[ -L "$H1/.local/bin/gs-dot" ] || fail "re-install removed bin symlink"
+assert_eq "$(readlink "$H1/.local/bin/gs-dot")" "$H1/.local/share/gs-dot/app/bin/gs-dot" "bin symlink after re-install"
+[ -z "$(find "$H1/.local/share/gs-dot" -maxdepth 1 -name '.app.*' -print 2>/dev/null)" ] || fail "re-install left staging dirs"
+pass "re-install is idempotent"
+
+if ! out=$(run_gs "$H1" update 2>&1); then
+	fail "update exited non-zero: $out"
+fi
+assert_contains "$out" "gs-dot start" "update asks to restart"
+[ -x "$H1/.local/share/gs-dot/app/bin/gs-dot" ] || fail "update broke installed gs-dot"
+pass "update re-runs the local install source"
+
+out=$(run_gs "$H1" --version)
+assert_contains "$out" "gs-dot " "--version output"
+out=$(run_gs "$H1" --help)
+assert_contains "$out" "gs-dot setup" "help output"
+pass "help and version"
+
+# --- setup with flags --------------------------------------------------------
+H2=$(new_home setup)
+run_install "$H2" >/dev/null
+if ! run_gs "$H2" setup --mode daemon --gpu off --port 4321 --source-lang en \
+	--target-lang es --engine pi --whisper-model base </dev/null >/dev/null 2>&1; then
+	fail "setup with flags exited non-zero"
+fi
+ENV2="$H2/.config/gs-dot/install.env"
+[ -f "$ENV2" ] || fail "setup did not write install.env"
+assert_mode "$H2/.config/gs-dot" 700 "config dir"
+assert_mode "$ENV2" 600 "install.env"
+expected=$(cat <<'EOC'
+MODE=daemon
+GPU=off
+PORT=4321
+SOURCE_LANG=en
+TARGET_LANG=es
+ENGINE=pi
+WHISPER_MODEL=base
+EOC
+)
+assert_eq "$(cat "$ENV2")" "$expected" "install.env content"
+pass "setup with flags writes exact config with 0600/0700"
+
+# config prints the saved config and never the access key
+out=$(run_gs "$H2" config)
+assert_eq "$out" "$expected" "config output"
+printf 'super-secret-token-value\n' >"$H2/.config/gs-dot/token"
+out=$(run_gs "$H2" config)
+case "$out" in
+	*super-secret-token-value*) fail "config leaked the access key" ;;
+esac
+pass "config prints saved config without secrets"
+
+# --- invalid values leave install.env unchanged ------------------------------
+before=$(cat "$ENV2")
+set +e
+run_gs "$H2" setup --mode foo </dev/null >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "invalid --mode should exit non-zero"
+assert_eq "$(cat "$TMP_ROOT/err")" "gs-dot: error: modo inválido 'foo' (usá daemon o docker)" "--mode foo error"
+assert_eq "$(cat "$ENV2")" "$before" "install.env changed after invalid --mode"
+
+set +e
+run_gs "$H2" setup --port abc </dev/null >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "invalid --port should exit non-zero"
+assert_eq "$(cat "$TMP_ROOT/err")" "gs-dot: error: puerto inválido 'abc' (tiene que ser un número entre 1 y 65535)" "--port abc error"
+assert_eq "$(cat "$ENV2")" "$before" "install.env changed after invalid --port"
+assert_mode "$ENV2" 600 "install.env after invalid input"
+pass "invalid values fail with exact Spanish error and save nothing"
+
+H3=$(new_home fresh-invalid)
+run_install "$H3" >/dev/null
+set +e
+run_gs "$H3" setup --mode foo </dev/null >/dev/null 2>"$TMP_ROOT/err"
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "fresh invalid setup should exit non-zero"
+[ ! -e "$H3/.config/gs-dot/install.env" ] || fail "invalid setup created install.env"
+[ ! -e "$H3/.config/gs-dot" ] || fail "invalid setup created config dir"
+pass "invalid setup on fresh home creates nothing"
+
+# --- mode dispatch to stubs --------------------------------------------------
+for sub in start stop status logs; do
+	set +e
+	run_gs "$H2" "$sub" >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+	rc=$?
+	set -e
+	[ "$rc" -eq 2 ] || fail "daemon $sub expected exit 2, got $rc"
+	assert_eq "$(cat "$TMP_ROOT/err")" "gs-dot: modo daemon todavía no implementado" "daemon $sub message"
+done
+pass "daemon commands reach their stub"
+
+run_gs "$H2" setup --mode docker </dev/null >/dev/null 2>&1
+set +e
+run_gs "$H2" start >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+rc=$?
+set -e
+[ "$rc" -eq 2 ] || fail "docker start expected exit 2, got $rc"
+assert_eq "$(cat "$TMP_ROOT/err")" "gs-dot: modo docker todavía no implementado" "docker start message"
+pass "docker start reaches its stub"
+
+H4=$(new_home nostatus)
+run_install "$H4" >/dev/null
+set +e
+run_gs "$H4" status >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "status without setup should fail"
+assert_contains "$(cat "$TMP_ROOT/err")" "gs-dot setup" "status without setup message"
+pass "status without setup asks to run gs-dot setup"
+
+# --- uninstall --purge removes only what install created ---------------------
+H5=$(new_home uninstall)
+run_install "$H5" >/dev/null
+run_gs "$H5" setup --mode daemon </dev/null >/dev/null 2>&1
+printf 'keep\n' >"$H5/keep.txt"
+mkdir -p "$H5/.config/other"
+printf 'other\n' >"$H5/.config/other/keep"
+if ! out=$(run_gs "$H5" uninstall --purge 2>&1); then
+	fail "uninstall --purge exited non-zero: $out"
+fi
+[ ! -e "$H5/.local/share/gs-dot" ] || fail "uninstall left the app/home dir"
+[ ! -e "$H5/.local/bin/gs-dot" ] && [ ! -L "$H5/.local/bin/gs-dot" ] || fail "uninstall left the bin link"
+[ ! -e "$H5/.config/gs-dot" ] || fail "uninstall --purge left the config dir"
+[ -f "$H5/keep.txt" ] || fail "uninstall removed an unrelated home file"
+[ -f "$H5/.config/other/keep" ] || fail "uninstall removed unrelated config"
+assert_contains "$out" "clave de acceso" "uninstall mentions the access key"
+pass "uninstall --purge removes everything it created and nothing else"
+
+printf 'all tests passed\n'

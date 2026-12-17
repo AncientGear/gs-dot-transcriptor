@@ -32,7 +32,7 @@ the browser. Builds on main @ 89095fd.
 
 | ID | Specs | Route | Commit |
 | :-- | :-- | :-- | :-- |
-| T1 | S2, S3, S6, S7 | writer: `install.sh` + `gs-dot` CLI skeleton (config file, setup wizard + flags, status/update/uninstall, mode dispatch), shell tests | — |
+| T1 | S2, S3, S6, S7 | writer: `install.sh` + `gs-dot` CLI skeleton (config file, setup wizard + flags, status/update/uninstall, mode dispatch), shell tests | pending (parent commit) |
 | T2 | S4, S6 | writer after T1: daemon mode (venv/CUDA detection, systemd user unit / launchd agent, start/stop/logs/status, UI URL) | — |
 | T3 | S4, S5, S6 | writer after T1, parallel with T2: docker mode on the GHCR image (compose, GPU profile) + GHCR publish workflow | — |
 | T4 | S1–S7 | inline: README install section, end-to-end check on this machine | — |
@@ -45,3 +45,22 @@ the browser. Builds on main @ 89095fd.
 - **L2** (user answers): distribution "curl … | sh + comando gs-dot (recomendado)"; modes "Daemon en segundo plano,
   Docker"; image "Publicada en GHCR (recomendado)"; platforms "Linux + macOS".
 - **L3** (user decision): "Sí: daemon + Docker, se usa desde el navegador" — the installer does not install Electron.
+- **L4** (T1): built `install.sh`, `bin/gs-dot`, `lib/gs-dot/{common,daemon,docker}.sh` and `tests/cli/run.sh`.
+  Installer copies `GS_DOT_SOURCE` (excluding `.git`, `.venv`, `desktop/node_modules`, `data`, caches) or clones with
+  git / downloads the GitHub tarball, swaps `~/.local/share/gs-dot/app` in place, links `~/.local/bin/gs-dot`, warns
+  when that dir is not on PATH and ends with `gs-dot setup`. `setup` saves `MODE`, `GPU`, `PORT`, `SOURCE_LANG`,
+  `TARGET_LANG`, `ENGINE`, `WHISPER_MODEL` to `${XDG_CONFIG_HOME:-~/.config}/gs-dot/install.env` (dir 0700, file 0600,
+  shell-safe quoting, validated before writing; errors exit 2 with Spanish text). Defaults: mode `daemon`, GPU `auto`,
+  port `4318`, source `auto`, target `es`, engine `gentle-shell --` when found else `pi` else `none`, Whisper `small`
+  on GPU and `base` on CPU/macOS; interactive wizard only when stdin is a TTY and no flags. `start/stop/status/logs`
+  dispatch by saved mode to the T2/T3 stubs (`gs-dot: modo <x> todavía no implementado`, exit 2); `status` without
+  config asks for `gs-dot setup`. `config` prints only the seven saved keys (never the token). `update` does
+  `git pull --ff-only`, re-runs the local source recorded in `.gs-dot-source`, or re-downloads `install.sh`, then asks
+  for `gs-dot start`; `uninstall` stops via a subshell (stub exit ignored), removes app/home/bin link and asks before
+  `~/.config/gs-dot` (`--purge` removes it non-interactively and mentions the access key). Tests: `dash tests/cli/run.sh`
+  and `sh tests/cli/run.sh` both pass (12 checks); `dash -n`/`sh -n` syntax checks pass; `shellcheck` not installed.
+  RED observed first (`install.sh` missing). Decisions: install config keys are unprefixed; `ENGINE` is saved in
+  both modes (docker ignores it and uses the image engine); local installs record their source inside the app dir
+  for `update`; `.gs-dot-source` is removed with the app dir. Open for T2/T3: read these keys via `load_config` in
+  `lib/gs-dot/common.sh`; map `GPU`/`WHISPER_MODEL`/`PORT`/`ENGINE` to daemon/docker env, and replace only the
+  `*_start/*_stop/*_status/*_logs` stubs. Commit left to the parent (worker does not run git commit).
