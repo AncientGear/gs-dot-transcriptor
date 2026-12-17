@@ -205,3 +205,15 @@ def test_a_message_whose_type_is_not_a_string_does_not_close_the_socket(client, 
             assert message["type"] == "error", bad
         ws.send_json({"type": "ping"})  # the socket is still usable
         assert ws.receive_json() == {"type": "pong"}
+
+
+def test_web_files_are_revalidated_so_an_updated_panel_is_never_stale(client):
+    # The panel must pick up a changed app.js on its next load: no heuristic
+    # caching, only revalidation against the ETag.
+    for path in ("/", "/app.js", "/styles.css"):
+        res = client.get(path)
+        assert res.status_code == 200, path
+        assert res.headers["cache-control"] == "no-cache", path
+        assert res.headers.get("etag"), path
+    etag = client.get("/app.js").headers["etag"]
+    assert client.get("/app.js", headers={"If-None-Match": etag}).status_code == 304

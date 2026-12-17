@@ -139,6 +139,19 @@ class Engines:
         }
 
 
+class RevalidatedStaticFiles(StaticFiles):
+    """The web UI, always revalidated (``Cache-Control: no-cache`` + ETag).
+
+    Without it the shell's Chromium caches app.js heuristically and keeps
+    running an old panel after an update; a 304 keeps reloads cheap.
+    """
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 def create_app(
     *,
     engines_factory: Callable[[SettingsStore], Engines] = Engines,
@@ -390,7 +403,7 @@ def create_app(
             await session.close()
 
     if WEB_DIR.is_dir():
-        app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
+        app.mount("/", RevalidatedStaticFiles(directory=WEB_DIR, html=True), name="web")
 
     return app
 

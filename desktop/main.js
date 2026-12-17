@@ -150,6 +150,9 @@ async function bootstrap() {
   const registered = registerShortcut(settings.shortcut);
 
   try {
+    // Drop any panel files cached by an older shell (they were served without
+    // Cache-Control and could outlive an update); the daemon now sends no-cache.
+    await win.webContents.session.clearCache().catch((err) => log(`no pude limpiar la caché: ${err.message}`));
     await loadOverlay();
     log(`panel cargado: ${sanitizeUrl(win.webContents.getURL())}`);
     // Opened from the launcher: show the panel right away (Ctrl+Alt+Space hides/shows it later).
