@@ -14,6 +14,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const { readToken, sameOrigin, verifyDaemon } = require('./auth');
+const { isShown, revealWindow } = require('./window');
 
 const REPORT_JSON = path.join(os.tmpdir(), 'gs-dot-selftest.json');
 const REPORT_PNG = path.join(os.tmpdir(), 'gs-dot-selftest.png');
@@ -247,13 +248,15 @@ async function runSelfTest({
     report.window.screenshotEmpty = image.isEmpty();
 
     // 3. the global shortcut is registered (checked by the caller)
-    // 4. the preload bridge is reachable and hide() crosses IPC
+    // 4. the preload bridge is reachable and hide() crosses IPC: the panel's
+    //    ⌄ minimizes it to the dock (it shows in the taskbar while minimized)
     report.preload = await win.webContents.executeJavaScript(PRELOAD_PROBE, true);
     await win.webContents.executeJavaScript('window.gsDot && window.gsDot.hide()', true);
     await sleep(500);
-    report.preload.hiddenViaIpc = win.isVisible() === false;
+    report.preload.hiddenViaIpc = !isShown(win);
+    report.preload.minimizedToDock = win.isMinimized();
     if (report.preload.hiddenViaIpc) {
-      win.show();
+      revealWindow(win);
       await sleep(300);
     }
 

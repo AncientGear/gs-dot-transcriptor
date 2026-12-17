@@ -11,7 +11,7 @@
 // answers /health, or spawned from the repo venv. Only a daemon we spawned is
 // killed on quit.
 
-const { app, BrowserWindow, Tray, Menu, globalShortcut, session, ipcMain, shell, dialog, screen, desktopCapturer } =
+const { app, BrowserWindow, Tray, Menu, globalShortcut, session, ipcMain, dialog, screen, desktopCapturer } =
   require('electron');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -22,6 +22,7 @@ const { DEFAULT_SHORTCUT, loadSettings, loadWindowState, normalizeDaemonUrl, sav
 const { defaultTokenFile, expandHome, readToken, redactToken, sameOrigin } = require('./lib/auth');
 const { permissionDecision } = require('./lib/permissions');
 const { createTrayIcon } = require('./lib/icon');
+const { isShown, minimizeToDock, onRestored, revealWindow } = require('./lib/window');
 const { runSelfTest, REPORT_JSON, REPORT_PNG } = require('./lib/selftest');
 const { SystemAudioBridge } = require('./lib/system-audio');
 
@@ -329,6 +330,7 @@ function createOverlayWindow() {
     transparent: TRANSPARENT,
     backgroundColor: TRANSPARENT ? '#00000000' : '#120d12',
     title: 'GS Dot',
+    icon: createTrayIcon(), // shown in the dock while the panel is minimized
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -351,6 +353,11 @@ function createOverlayWindow() {
     overlay.hide();
     refreshTrayMenu();
   });
+  overlay.on('restore', () => {
+    onRestored(overlay);
+    refreshTrayMenu();
+  });
+  overlay.on('minimize', refreshTrayMenu);
   overlay.on('resize', scheduleSaveBounds);
   overlay.on('move', scheduleSaveBounds);
 
@@ -411,21 +418,27 @@ async function loadOverlay() {
 
 function showOverlay() {
   if (!win || win.isDestroyed()) return;
-  win.show();
-  win.moveTop();
-  win.focus();
+  revealWindow(win);
   refreshTrayMenu();
 }
 
 function hideOverlay() {
   if (!win || win.isDestroyed()) return;
+  win.setSkipTaskbar(true);
   win.hide();
+  refreshTrayMenu();
+}
+
+/** The panel's ⌄ button: minimize to the dock, so one click brings it back. */
+function minimizeOverlay() {
+  if (!win || win.isDestroyed()) return;
+  minimizeToDock(win);
   refreshTrayMenu();
 }
 
 function toggleOverlay() {
   if (!win || win.isDestroyed()) return;
-  if (win.isVisible()) hideOverlay();
+  if (isShown(win)) hideOverlay();
   else showOverlay();
 }
 
@@ -444,21 +457,9 @@ function createTray() {
   refreshTrayMenu();
 }
 
-/** The browser is a normal client: same UI, same key, in the URL hash once. */
-async function openInBrowser() {
-  // The key goes to the browser only after a fresh proof from this exact daemon.
-  const proof = await verifyAccess('abrir en el navegador').catch((err) => ({ ok: false, reason: err.message }));
-  if (!proof.ok) {
-    log(`no abro el navegador: el daemon no demostró tener la clave (${proof.reason})`);
-    return;
-  }
-  const url = `${daemon.baseUrl}/#token=${encodeURIComponent(accessToken || '')}`;
-  shell.openExternal(url).catch((err) => log(`no pude abrir el navegador: ${redactToken(err.message)}`));
-}
-
 function refreshTrayMenu() {
   if (!tray) return;
-  const visible = Boolean(win && !win.isDestroyed() && win.isVisible());
+  const visible = isShown(win);
   tray.setContextMenu(
     Menu.buildFromTemplate([
       {
@@ -466,7 +467,6 @@ function refreshTrayMenu() {
         accelerator: activeShortcut || undefined,
         click: toggleOverlay,
       },
-      { label: 'Abrir en el navegador', click: openInBrowser },
       { type: 'separator' },
       { label: 'Salir', click: () => app.quit() },
     ]),
@@ -502,7 +502,7 @@ function registerShortcut(accelerator) {
 
 ipcMain.on('gs-dot:hide', (event) => {
   if (!isFromOverlay(event)) return;
-  hideOverlay();
+  minimizeOverlay();
 });
 
 ipcMain.on('gs-dot:quit', (event) => {

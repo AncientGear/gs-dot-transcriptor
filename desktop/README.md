@@ -46,7 +46,8 @@ Al arrancar, la app queda **oculta**: se abre con el atajo o desde la bandeja.
 | :-- | :-- |
 | Al arrancar | el panel se muestra apenas carga; `GS_DOT_START_HIDDEN=1` lo deja oculto hasta usar el atajo o la bandeja |
 | Atajo global | `Control+Alt+Space` → muestra / oculta el panel (al mostrarlo, toma el foco) |
-| Bandeja | Mostrar/Ocultar panel · Abrir en el navegador · Salir |
+| Botón ⌄ del panel | minimiza el panel al dock: aparece en la barra de tareas mientras está minimizado y un clic en ese ícono lo vuelve a abrir (al restaurarse sale del dock otra vez) |
+| Bandeja | Mostrar/Ocultar panel · Salir |
 | Panel | Sin marco, siempre encima (nivel `screen-saver`, visible en todos los escritorios y sobre pantalla completa), redimensionable, sin entrada en la barra de tareas |
 | Memoria | Posición y tamaño en `window-state.json`; se ignoran si quedan fuera de todas las pantallas |
 | Salir | Cierra la ventana a la bandeja; `Salir` (bandeja o `window.gsDot.quit()`) termina la app y el daemon si lo arrancó ella |
@@ -189,7 +190,7 @@ archivo.
 ```js
 window.gsDot = {
   platform: 'linux',   // process.platform: 'linux' | 'darwin' | 'win32'
-  hide(): void,        // oculta el panel; se reabre con el atajo o la bandeja
+  hide(): void,        // minimiza el panel al dock; se reabre desde el dock, el atajo o la bandeja
   quit(): void,        // cierra la app (y el daemon, si lo arrancó ella)
   requestKey(): void,  // el panel arrancó sin clave: la app vuelve a verificar el daemon y lo recarga con
                        // #token= (como mucho una vez cada 10 s; sólo desde el panel del origen del daemon)
