@@ -669,4 +669,19 @@ wait "$B" || fail "second launch after a stale lock failed"
 [ "$(grep -cE 'docker compose .* up -d$' "$H/stub.log" || true)" -eq 1 ] || fail "two launchers took over the same stale lock and both ran up"
 pass "only one launcher takes over a stale lock"
 
+reset_scenario
+H=$(new_home stale-reap)
+run_install "$H" >/dev/null
+run_gs "$H" --reconfigure --mode docker --gpu off --port 4340 --whisper-model base --engine pi </dev/null >/dev/null 2>&1
+install_electron_stub "$H"
+R="$H/.local/share/gs-transcriptor/run"
+mkdir -p "$R"; ln -s 999999 "$R/docker.lock"; ln -s 999998 "$R/docker.reap"
+started=$(date +%s)
+if GS_TRANSCRIPTOR_NO_FLOCK=1 run_gs "$H" </dev/null >/dev/null 2>"$TMP_ROOT/err"; then fail "a stale reap link should stop the launch"; fi
+assert_eq "$(cat "$TMP_ROOT/err")" "gs-transcriptor: error: quedó un bloqueo de una instancia que se cerró de golpe; borrá $R/docker.reap y $R/docker.lock y volvé a abrir la app" "stale reap message"
+[ $(( $(date +%s) - started )) -lt 20 ] || fail "stale reap link made the launch wait"
+[ -L "$R/docker.reap" ] || fail "a stale reap link must not be removed automatically"
+[ -z "$(line_of 'docker compose .* up -d$' "$H/stub.log")" ] || fail "launch ran up despite a stale reap link"
+pass "a reap link left by a crashed reaper is reported, never removed"
+
 printf 'all tests passed\n'

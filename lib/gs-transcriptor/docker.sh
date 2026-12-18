@@ -263,9 +263,9 @@ docker_service_running() {
 #   created atomically by ln -s (never empty). A dead owner's lock is removed only
 #   by the holder of a second "reap" symlink, after re-checking under it: the lock
 #   can then only be released by its owner (dead) or by that reaper, so two
-#   contenders can never both take it over. A reaper that dies inside that short
-#   window leaves its reap link behind; the next contender removes it once its
-#   owner is dead.
+#   contenders can never both take it over. The reap link is only ever removed by
+#   its own creator; one left by a reaper that died inside that short window is
+#   reported to the user instead of being removed (not atomic in plain sh).
 docker_pid_dead() {
 	case "$1" in ''|*[!0-9]*) return 1 ;; esac
 	! kill -0 "$1" 2>/dev/null
@@ -297,8 +297,11 @@ docker_lock_acquire() {
 				continue
 			fi
 			docker_reaper=$(readlink "$docker_reap_link" 2>/dev/null || true)
-			if docker_pid_dead "$docker_reaper" && [ "$(readlink "$docker_reap_link" 2>/dev/null || true)" = "$docker_reaper" ]; then
-				rm -f "$docker_reap_link"
+			if docker_pid_dead "$docker_reaper"; then
+				# Never unlink another contender's reap link: removing it cannot be made
+				# atomic here, so a reaper that died inside its window needs a human.
+				printf 'gs-transcriptor: error: quedó un bloqueo de una instancia que se cerró de golpe; borrá %s y %s y volvé a abrir la app\n' "$docker_reap_link" "$docker_lock_link" >&2
+				return 1
 			fi
 		fi
 		docker_lock_try=$((docker_lock_try + 1))
