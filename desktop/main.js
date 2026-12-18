@@ -21,6 +21,7 @@ const { Daemon } = require('./lib/daemon');
 const { DEFAULT_SHORTCUT, loadSettings, loadWindowState, normalizeDaemonUrl, saveWindowState } = require('./lib/store');
 const { defaultTokenFile, expandHome, readToken, redactToken, sameOrigin } = require('./lib/auth');
 const { permissionDecision } = require('./lib/permissions');
+const { displayAudioForRequest, displayMediaPolicy } = require('./lib/display-media');
 const { createTrayIcon } = require('./lib/icon');
 const { isShown, minimizeToDock, onRestored, revealWindow } = require('./lib/window');
 const { runSelfTest, REPORT_JSON, REPORT_PNG } = require('./lib/selftest');
@@ -30,11 +31,21 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const PORT = Number(process.env.GS_DOT_PORT || 4318);
 const SELFTEST = process.env.GS_DOT_SELFTEST === '1';
 const TRANSPARENT = process.env.GS_DOT_TRANSPARENT === '1';
-// Chromium/Electron only implements system-audio loopback on Windows (checked
-// against Electron 45 docs: Streams.audio 'loopback' is "currently only
-// supported on Windows"). On Linux the shell provides a PipeWire virtual source
-// instead; see lib/system-audio.js and README.md.
-const LOOPBACK_AUDIO = process.platform === 'win32' || process.env.GS_DOT_LOOPBACK === '1';
+// System-audio capture differs per platform (see lib/display-media.js and
+// README.md): Windows and macOS 13+ grant Electron's display-media loopback
+// (macOS 14.2+ uses CoreAudio Tap and its TCC permission); on Linux the shell
+// provides a PipeWire virtual source instead (lib/system-audio.js).
+const SYSTEM_VERSION = (() => {
+  try {
+    return typeof process.getSystemVersion === 'function' ? process.getSystemVersion() : '';
+  } catch {
+    return '';
+  }
+})();
+const DISPLAY_MEDIA_POLICY = displayMediaPolicy(process.platform, SYSTEM_VERSION, {
+  forceLoopback: process.env.GS_DOT_LOOPBACK === '1',
+});
+const LOOPBACK_AUDIO = DISPLAY_MEDIA_POLICY.loopback;
 const PANEL_URL_SUFFIX = '/?shell=desktop';
 
 // Every line goes through redactToken: no log line may ever carry the access key (R3-002).
@@ -259,7 +270,8 @@ function configureSession(daemon) {
   });
 
   // getDisplayMedia inside Electron has no picker: we answer with the primary
-  // screen. Audio loopback is Windows-only (see LOOPBACK_AUDIO)
+  // screen. Audio loopback is granted on Windows and macOS 13+ (see
+  // lib/display-media.js); on Linux the PipeWire source is used instead.
   ses.setDisplayMediaRequestHandler(async (request, callback) => {
     try {
       const origin = request.securityOrigin || request.frame?.url || '';
@@ -285,13 +297,18 @@ function configureSession(daemon) {
         return;
       }
       const streams = { video: primary };
-      if (request.audioRequested && LOOPBACK_AUDIO) streams.audio = 'loopback';
+      const audio = displayAudioForRequest(DISPLAY_MEDIA_POLICY, request.audioRequested);
+      if (audio) streams.audio = audio;
+      const unavailable =
+        process.platform === 'darwin' && DISPLAY_MEDIA_POLICY.reason
+          ? ` (${DISPLAY_MEDIA_POLICY.reason})`
+          : '';
       log(
         `getDisplayMedia: pantalla "${primary.name}"` +
           (request.audioRequested
-            ? LOOPBACK_AUDIO
-              ? ' + audio loopback'
-              : ' + audio pedido pero no disponible en esta plataforma'
+            ? audio
+              ? ` + audio ${audio}`
+              : ` + audio pedido pero no disponible en esta plataforma${unavailable}`
             : ''),
       );
       callback(streams);

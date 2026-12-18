@@ -281,6 +281,25 @@ function useShellSystemAudio() {
   return IS_SHELL && PLATFORM === 'linux';
 }
 
+function usesMacDisplayAudio(kind = sourceKind) {
+  // Inside the macOS shell, Electron grants system audio through
+  // getDisplayMedia audio loopback (ScreenCaptureKit on macOS 13+; CoreAudio
+  // Tap on 14.2+). There is no virtual input device to pick.
+  return IS_SHELL && PLATFORM === 'darwin' && kind === 'display';
+}
+
+function macosSystemAudioHelp() {
+  return 'En macOS el audio del sistema necesita macOS 13.0 o posterior y el permiso '
+    + '«Grabación de pantalla y audio del sistema» (Ajustes del Sistema → Privacidad y seguridad → '
+    + 'Grabación de pantalla y audio del sistema; en versiones anteriores, «Grabación de pantalla»). '
+    + 'Activalo para Electron (o para la terminal desde la que abrís la app), reiniciá la app y probá de nuevo.';
+}
+
+function captureErrorMessage(err) {
+  if (usesMacDisplayAudio() && err?.name === 'NotAllowedError') return macosSystemAudioHelp();
+  return err?.name === 'NotAllowedError' ? 'Permiso denegado.' : err.message;
+}
+
 function deviceLabel(device, index) {
   if (SYSTEM_AUDIO.test(device.label || '')) return 'GS Dot system audio (salida del sistema)';
   return (device.label || '').trim() || `Micrófono ${index + 1}`;
@@ -377,7 +396,14 @@ async function openStream(kind) {
     selfBrowserSurface: 'exclude',
   });
   stream.getVideoTracks().forEach((t) => { t.stop(); stream.removeTrack(t); });
-  if (stream.getAudioTracks().length === 0) {
+  const audioTracks = stream.getAudioTracks();
+  if (usesMacDisplayAudio(kind) && (audioTracks.length === 0 || audioTracks.every((t) => t.readyState === 'ended'))) {
+    // macOS denies System Audio Recording (or is older than 13) by handing back
+    // an ended audio track / no audio at all, without an error (README).
+    stream.getTracks().forEach((t) => t.stop());
+    throw new Error(macosSystemAudioHelp());
+  }
+  if (audioTracks.length === 0) {
     throw new Error('No se compartió audio. Vuelve a intentarlo y activa «Compartir audio».');
   }
   return stream;
@@ -427,7 +453,7 @@ async function doPlay() {
     await startCapture();
   } catch (err) {
     teardownCapture();
-    say(err.name === 'NotAllowedError' ? 'Permiso denegado.' : err.message);
+    say(captureErrorMessage(err));
     return;
   }
   send({ type: 'start', targetLang: ui.targetLang.value, sourceLang: ui.sourceLang.value });

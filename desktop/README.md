@@ -15,7 +15,8 @@ desktop/
 ├── lib/daemon.js       attach o spawn del daemon + /health + prueba de la clave
 ├── lib/auth.js         clave de acceso: leer el archivo y pedir la prueba HMAC al servidor
 ├── lib/permissions.js  qué permiso se concede y a quién (sólo audio, sólo el daemon)
-├── lib/system-audio.js fuente virtual de audio del sistema (PipeWire)
+├── lib/system-audio.js fuente virtual de audio del sistema (PipeWire, Linux)
+├── lib/display-media.js política de audio del sistema por plataforma (macOS/Windows/Linux)
 ├── lib/store.js        settings.json y window-state.json
 ├── lib/icon.js         icono del tray (PNG embebido, sin red)
 ├── lib/selftest.js     `GS_DOT_SELFTEST=1`: comprueba todo y escribe un informe
@@ -27,7 +28,8 @@ desktop/
 - Node 22+ y npm.
 - El repo con su venv (`.venv/bin/python`) y las dependencias del backend instaladas:
   `python3 -m venv .venv && .venv/bin/pip install -r backend/requirements-dev.txt`.
-- Linux (probado en Ubuntu 24.04, GNOME, X11, PipeWire) o cualquier plataforma con Electron.
+- Linux (probado en Ubuntu 24.04, GNOME, X11, PipeWire) o macOS 13+ con Electron. En macOS el audio del sistema
+  necesita macOS 13 Ventura o posterior; ver «Audio del sistema en macOS».
 
 ## Instalar y ejecutar
 
@@ -250,11 +252,40 @@ Ya está implementado en `web/app.js`: dentro del shell en Linux, la fuente «Pe
 dispositivo de entrada que lista esa fuente y los micrófonos, y recuerda el último elegido. En `?shell=desktop` el
 botón «ocultar panel» llama a `window.gsDot.hide()`.
 
-### Windows / macOS
+### Windows
 
-En Windows sí está el loopback de Electron: `GS_DOT_LOOPBACK=1` fuerza `audio: 'loopback'` en el handler de
-`getDisplayMedia` (por defecto sólo se usa en Windows). En macOS el audio del sistema depende de ScreenCaptureKit y no
-está verificado aquí.
+En Windows está el loopback de Electron: el handler de `getDisplayMedia` devuelve la pantalla principal con
+`audio: 'loopback'`. `GS_DOT_LOOPBACK=1` fuerza `audio: 'loopback'` en cualquier plataforma (escape hatch).
+
+### Audio del sistema en macOS
+
+El shell usa el mismo camino que Windows: `web/app.js` pide `getDisplayMedia({ video: true, audio: true })`, descarta
+la pista de vídeo y el handler de `setDisplayMediaRequestHandler` (`desktop/main.js`, con las mismas reglas de
+seguridad: sólo el origen del daemon verificado y prueba fresca de la clave en cada concesión) devuelve la pantalla
+principal con `audio: 'loopback'`.
+
+Requisitos y límites:
+
+- **macOS 13 Ventura o posterior**: Apple expone ScreenCaptureKit; en macOS 12.7.6 y anteriores el audio del sistema
+  requiere una kext firmada y Chromium/Electron no la provee, así que la app no promete loopback ahí (el handler
+  devuelve sólo vídeo y el panel avisa). La política está en `lib/display-media.js`.
+- **macOS 14.2 Sonoma o posterior**: Chromium (Electron 39+) usa por defecto la **CoreAudio Tap API**
+  (`NSAudioCaptureUsageDescription` en `Info.plist`), condicionada al permiso TCC «Grabación de audio del sistema»
+  («System Audio Recording»). No hay fallback automático a ScreenCaptureKit si el tap falla. El `Electron.app` que
+  instala `npm install` ya trae `NSAudioCaptureUsageDescription` en su `Info.plist`.
+- **Permiso**: Ajustes del Sistema → Privacidad y seguridad → Grabación de pantalla y audio del sistema (macOS 15+;
+  en versiones anteriores «Grabación de pantalla» y/o «Grabación de audio del sistema»). Si se concede después de un
+  intento fallido, reiniciar la app. Con `electron .` desde una terminal/IDE, la documentación de Electron advierte
+  que macOS atribuye el permiso al proceso responsable (la terminal/IDE), que también debe llevar
+  `NSAudioCaptureUsageDescription` y estar autorizada; el prompt TCC puede no salir para `Electron.app`.
+- Si la pista de audio no llega o nace en estado `ended` (permiso denegado o macOS anterior a 13), el panel muestra
+  un mensaje en español con la versión mínima (macOS 13.0) y la ruta de Ajustes donde habilitar el permiso.
+- `useSystemPicker` queda en `false`: el handler propio es el que verifica origen y clave en cada concesión. Límite
+  conocido de Electron 45 (issue abierto `electron/electron#52738`, reportado con Electron 43.3 / macOS 26.5): con
+  `useSystemPicker: false` el track de loopback puede crearse `ended` y no entregar muestras porque el probe TCC de
+  CoreAudio Tap sólo se dispara desde el picker nativo; con `useSystemPicker: true` (macOS 15+) el audio funciona
+  pero el handler no se invoca. Si falla en una Mac real, la salida es actualizar Electron o decidir pasar al picker
+  nativo; ver los pasos de verificación manual en el informe de la tarea.
 
 ## Variables de entorno
 
@@ -295,8 +326,9 @@ privado), y termina con código 0 si todo está bien. La clave nunca aparece en 
 - El panel es la UI web del daemon: si el daemon no está, el panel no tiene nada que mostrar (la app avisa y sale si no
   puede arrancarlo).
 - `getDisplayMedia` en el shell siempre comparte **la pantalla principal**; no hay selector de ventana.
-- Audio del sistema: en Linux sólo a través de la fuente virtual (ver arriba); en Windows con loopback; en macOS sin
-  verificar.
+- Audio del sistema: en Linux sólo a través de la fuente virtual PipeWire (ver arriba); en Windows con loopback;
+  en macOS 13+ con loopback de `getDisplayMedia` (macOS 14.2+ vía CoreAudio Tap y su permiso TCC), no verificado en
+  una Mac real desde este repo.
 - COOP/COEP, CORS y demás no se tocan: el panel habla con el daemon por su origen normal (`127.0.0.1`).
 - La ventana no puede navegar a otro origen ni abrir ventanas: si algo necesita un enlace externo, usá el navegador.
 - No hay empaquetado (`.deb`, `.AppImage`, instalador): es una app de desarrollo (`npm start`).
