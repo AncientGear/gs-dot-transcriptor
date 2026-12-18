@@ -1,12 +1,13 @@
 #!/bin/sh
-# Docker mode tests for gs-transcriptor (T3). POSIX sh, no external runner.
+# Docker mode tests for gs-transcriptor (T3, S2). POSIX sh, no external runner.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 unset XDG_CONFIG_HOME GS_TRANSCRIPTOR_HOME GS_TRANSCRIPTOR_BIN_DIR GS_TRANSCRIPTOR_REPO GS_TRANSCRIPTOR_REF GS_TRANSCRIPTOR_IMAGE || true
 TMP_ROOT=$(mktemp -d -t gs-transcriptor-docker-tests.XXXXXX)
 STUB_BIN="$TMP_ROOT/stub-bin"
-trap 'rm -rf "$TMP_ROOT"' 0 1 2 15
+CLI_PID=""
+trap 'if [ -n "${CLI_PID:-}" ]; then kill "$CLI_PID" 2>/dev/null || true; fi; rm -rf "$TMP_ROOT"' 0 1 2 15
 
 fail() {
 	printf 'FAIL: %s\n' "$*" >&2
@@ -54,10 +55,23 @@ assert_file_not_contains() {
 assert_file_absent() {
 	[ ! -e "$1" ] || fail "$2: unexpected file $1"
 }
+assert_line() {
+	if ! grep -Fx -- "$2" "$1" >/dev/null 2>&1; then
+		fail "$3: $1 does not have line [$2]"
+	fi
+}
+assert_no_line_prefix() {
+	if grep -E -- "^$2" "$1" >/dev/null 2>&1; then
+		fail "$3: $1 unexpectedly has line starting with [$2]"
+	fi
+}
 assert_key_absent() {
 	if [ -f "$1" ] && grep -F -- "$2" "$1" >/dev/null 2>&1; then
 		fail "$3: access key leaked in $1"
 	fi
+}
+line_of() {
+	grep -n -E -- "$1" "$2" 2>/dev/null | head -1 | cut -d: -f1
 }
 
 new_home() {
@@ -79,34 +93,65 @@ reset_scenario() {
 	TEST_UID=1000
 	TEST_GID=1000
 	TEST_RUNNING=running
-	TEST_HEALTH_TIMEOUT=60
+	TEST_HEALTH_TIMEOUT=5
 	TEST_IMAGE=""
+	TEST_ELECTRON_EXIT=0
+	TEST_ELECTRON_SLEEP=""
+}
+
+stub_env() {
+	home=$1
+	printf '%s\n' \
+		"HOME=$home" \
+		"PATH=$STUB_BIN:$PATH" \
+		"STUB_LOG=$home/stub.log" \
+		"STUB_ELECTRON_LOG=$home/electron.log" \
+		"STUB_ELECTRON_EXIT=${TEST_ELECTRON_EXIT:-0}" \
+		"STUB_ELECTRON_SLEEP=${TEST_ELECTRON_SLEEP:-}" \
+		"STUB_OS=${TEST_OS:-Linux}" \
+		"STUB_DOCKER_DAEMON=${TEST_DOCKER_DAEMON:-ok}" \
+		"STUB_COMPOSE=${TEST_COMPOSE:-ok}" \
+		"STUB_COMPOSE_DOWN=${TEST_COMPOSE_DOWN:-ok}" \
+		"STUB_CURL=${TEST_CURL:-ok}" \
+		"STUB_NVIDIA=${TEST_NVIDIA:-fail}" \
+		"STUB_UID=${TEST_UID:-1000}" \
+		"STUB_GID=${TEST_GID:-1000}" \
+		"STUB_RUNNING=${TEST_RUNNING:-running}" \
+		"GS_TRANSCRIPTOR_HEALTH_TIMEOUT=${TEST_HEALTH_TIMEOUT:-5}" \
+		"GS_TRANSCRIPTOR_IMAGE=${TEST_IMAGE:-}"
 }
 
 run_gs() {
 	home=$1
 	shift
-	HOME="$home" \
-	PATH="$STUB_BIN:$PATH" \
-	STUB_LOG="$home/stub.log" \
-	STUB_OS="${TEST_OS:-Linux}" \
-	STUB_DOCKER_DAEMON="${TEST_DOCKER_DAEMON:-ok}" \
-	STUB_COMPOSE="${TEST_COMPOSE:-ok}" \
-	STUB_COMPOSE_DOWN="${TEST_COMPOSE_DOWN:-ok}" \
-	STUB_CURL="${TEST_CURL:-ok}" \
-	STUB_NVIDIA="${TEST_NVIDIA:-fail}" \
-	STUB_UID="${TEST_UID:-1000}" \
-	STUB_GID="${TEST_GID:-1000}" \
-	STUB_RUNNING="${TEST_RUNNING:-running}" \
-	GS_TRANSCRIPTOR_HEALTH_TIMEOUT="${TEST_HEALTH_TIMEOUT:-60}" \
-	GS_TRANSCRIPTOR_IMAGE="${TEST_IMAGE:-}" \
-	"$home/.local/bin/gs-transcriptor" "$@"
+	(
+		eval "$(stub_env "$home")"
+		export HOME PATH STUB_LOG STUB_ELECTRON_LOG STUB_ELECTRON_EXIT STUB_ELECTRON_SLEEP \
+			STUB_OS STUB_DOCKER_DAEMON STUB_COMPOSE STUB_COMPOSE_DOWN STUB_CURL STUB_NVIDIA \
+			STUB_UID STUB_GID STUB_RUNNING GS_TRANSCRIPTOR_HEALTH_TIMEOUT GS_TRANSCRIPTOR_IMAGE
+		exec "$home/.local/bin/gs-transcriptor" "$@"
+	)
 }
 
-setup_docker() {
+install_electron_stub() {
 	home=$1
-	shift
-	run_gs "$home" setup --mode docker "$@" </dev/null >/dev/null 2>&1 || fail "setup failed for $home"
+	edir="$home/.local/share/gs-transcriptor/app/desktop/node_modules/.bin"
+	mkdir -p "$edir"
+	cat >"$edir/electron" <<'EOF'
+#!/bin/sh
+{
+	printf 'pid=%s\n' "$$"
+	printf 'cwd=%s\n' "$(pwd)"
+	printf 'argv=%s\n' "$*"
+	env | sort
+} >"${STUB_ELECTRON_LOG:?}"
+printf 'electron %s\n' "$*" >>"${STUB_LOG:-/dev/null}"
+if [ -n "${STUB_ELECTRON_SLEEP:-}" ]; then
+	exec sleep "$STUB_ELECTRON_SLEEP"
+fi
+exit "${STUB_ELECTRON_EXIT:-0}"
+EOF
+	chmod +x "$edir/electron"
 }
 
 make_stubs() {
@@ -180,22 +225,23 @@ EOF
 make_stubs
 reset_scenario
 
-# --- Linux CPU: compose shape, start order, key handling, status/logs/stop/remove
+# --- Linux CPU: compose shape, launch order/env, stop on exit, key handling --
 H=$(new_home linux-cpu)
 run_install "$H" >/dev/null
-setup_docker "$H" --gpu off --port 4321 --whisper-model base --engine pi
+run_gs "$H" --reconfigure --mode docker --gpu off --port 4321 --whisper-model base --engine pi </dev/null >/dev/null 2>&1 || fail "reconfigure failed"
+install_electron_stub "$H"
 SECRET="super-secret-token-docker-cpu-123"
-mkdir -p "$H/.config/gs-transcriptor/docker"
-chmod 700 "$H/.config/gs-transcriptor/docker"
-printf '%s\n' "$SECRET" >"$H/.config/gs-transcriptor/docker/token"
-chmod 600 "$H/.config/gs-transcriptor/docker/token"
+BIND_DIR="$H/.config/gs-transcriptor/docker"
+mkdir -p "$BIND_DIR"
+chmod 700 "$BIND_DIR"
+printf '%s\n' "$SECRET" >"$BIND_DIR/token"
+chmod 600 "$BIND_DIR/token"
 
-if ! out=$(run_gs "$H" start 2>"$TMP_ROOT/err"); then
-	fail "linux cpu start exited non-zero: $out $(cat "$TMP_ROOT/err")"
+if ! out=$(run_gs "$H" </dev/null 2>"$TMP_ROOT/err"); then
+	fail "linux cpu launch exited non-zero: $out $(cat "$TMP_ROOT/err")"
 fi
 COMPOSE="$H/.local/share/gs-transcriptor/docker/compose.yaml"
-BIND_DIR="$H/.config/gs-transcriptor/docker"
-[ -f "$COMPOSE" ] || fail "start did not write $COMPOSE"
+[ -f "$COMPOSE" ] || fail "launch did not write $COMPOSE"
 assert_mode "$BIND_DIR" 700 "docker bind dir"
 assert_file_contains "$COMPOSE" "ghcr.io/ancientgear/gs-dot:latest" "compose image"
 assert_file_not_contains "$COMPOSE" "ghcr.io/ancientgear/gs-dot:latest-gpu" "compose CPU image is not GPU"
@@ -216,85 +262,103 @@ assert_file_contains "$COMPOSE" "target: /home/app" "compose named volume target
 assert_file_contains "$COMPOSE" "  gs-transcriptor-home:" "compose top-level volume declaration"
 pass "CPU compose uses the GHCR image, loopback port, 0700 bind dir and install.env values"
 
-pull_line=$(grep -n ' pull$' "$H/stub.log" 2>/dev/null | head -1 | cut -d: -f1)
-up_line=$(grep -n ' up -d' "$H/stub.log" 2>/dev/null | head -1 | cut -d: -f1)
-[ -n "$pull_line" ] || fail "start did not run docker compose pull"
-[ -n "$up_line" ] || fail "start did not run docker compose up -d"
-[ "$pull_line" -lt "$up_line" ] || fail "start must pull ($pull_line) before up ($up_line)"
+ELOG="$H/electron.log"
+[ -f "$ELOG" ] || fail "launch did not run Electron"
+assert_line "$ELOG" "cwd=$H/.local/share/gs-transcriptor/app/desktop" "Electron cwd"
+assert_line "$ELOG" "argv=." "Electron argv"
+assert_line "$ELOG" "GS_DOT_URL=http://127.0.0.1:4321" "Electron GS_DOT_URL"
+assert_line "$ELOG" "GS_DOT_TOKEN_FILE=$BIND_DIR/token" "Electron GS_DOT_TOKEN_FILE"
+pass "docker mode runs Electron attached with GS_DOT_URL and GS_DOT_TOKEN_FILE"
+
+pull_line=$(line_of 'docker compose .* pull$' "$H/stub.log")
+up_line=$(line_of 'docker compose .* up -d$' "$H/stub.log")
+electron_line=$(line_of '^electron \.$' "$H/stub.log")
+stop_line=$(line_of 'docker compose .* stop$' "$H/stub.log")
+[ -n "$pull_line" ] || fail "launch did not run docker compose pull"
+[ -n "$up_line" ] || fail "launch did not run docker compose up -d"
+[ -n "$electron_line" ] || fail "launch did not run Electron"
+[ -n "$stop_line" ] || fail "launch did not stop the compose stack when Electron exited"
+[ "$pull_line" -lt "$up_line" ] || fail "launch must pull ($pull_line) before up ($up_line)"
+[ "$up_line" -lt "$electron_line" ] || fail "launch must start the stack ($up_line) before Electron ($electron_line)"
+[ "$electron_line" -lt "$stop_line" ] || fail "launch must stop the stack ($stop_line) after Electron ($electron_line)"
 if grep -E '(^| )build( |$)|--build' "$H/stub.log" >/dev/null 2>&1; then
-	fail "start must never build the image"
+	fail "launch must never build the image"
 fi
-assert_contains "$out" "$BIND_DIR/token" "non-TTY start output shows the key path"
-assert_not_contains "$out" "$SECRET" "non-TTY start output"
-assert_not_contains "$(cat "$TMP_ROOT/err")" "$SECRET" "non-TTY start stderr"
-for f in "$COMPOSE" "$H/.config/gs-transcriptor/install.env" "$H/stub.log"; do
-	assert_key_absent "$f" "$SECRET" "docker mode"
+if grep -E 'docker compose .* down' "$H/stub.log" >/dev/null 2>&1; then
+	fail "closing the app must stop, not remove, the containers"
+fi
+assert_contains "$(cat "$H/stub.log")" "docker compose" "compose command recorded"
+pass "launch pulls before up, runs Electron attached and stops the stack on exit"
+
+assert_not_contains "$out" "$SECRET" "launch stdout"
+assert_not_contains "$(cat "$TMP_ROOT/err")" "$SECRET" "launch stderr"
+for f in "$COMPOSE" "$H/.config/gs-transcriptor/install.env" "$ELOG" "$H/stub.log"; do
+	assert_key_absent "$f" "$SECRET" "docker launch"
 done
-pass "start pulls before up, never builds, and never prints or writes the key"
+pass "launch never prints or writes the access key"
 
-out=$(run_gs "$H" status)
-assert_not_contains "$out" "$SECRET" "status output"
-assert_contains "$out" "modo: docker" "status"
-assert_contains "$out" "puerto: 4321" "status"
-assert_contains "$out" "gpu: off (CPU)" "status"
-assert_contains "$out" "contenedor: corriendo" "status"
-assert_contains "$out" "health: ok (http://127.0.0.1:4321/health)" "status"
-pass "status shows container state, health, mode, port and GPU"
-
-out=$(run_gs "$H" logs)
-assert_not_contains "$out" "$SECRET" "logs output"
-assert_file_contains "$H/stub.log" "logs -f --tail 100" "logs follows compose logs"
-pass "logs follows docker compose logs"
-
-out=$(run_gs "$H" stop)
-assert_not_contains "$out" "$SECRET" "stop output"
-assert_contains "$out" "detenido" "stop output"
-assert_file_contains "$H/stub.log" " down" "stop runs compose down"
-if grep -E 'docker compose .* down' "$H/stub.log" | grep -q -- '--volumes'; then
-	fail "stop must not remove volumes"
-fi
-[ -f "$COMPOSE" ] || fail "stop removed the generated compose file"
-[ -f "$BIND_DIR/token" ] || fail "stop removed the docker config dir"
-pass "stop runs compose down and keeps volumes and data"
-
-if ! out=$(run_gs "$H" uninstall 2>&1); then
-	fail "uninstall exited non-zero in docker mode: $out"
-fi
-assert_file_contains "$H/stub.log" "down --volumes" "remove runs compose down --volumes"
-assert_file_absent "$H/.local/share/gs-transcriptor/docker" "docker_remove"
-[ -f "$BIND_DIR/token" ] || fail "non-purge uninstall removed the docker config dir"
-assert_not_contains "$out" "$SECRET" "uninstall output"
-assert_contains "$out" "desinstalado" "uninstall output"
-pass "uninstall removes volumes and the generated compose dir (docker_remove)"
-
-# R4-002: docker_remove keeps compose and prints how to finish if Docker is down or down fails
+# --- Electron failure still stops the backend ---------------------------------
 reset_scenario
-H=$(new_home docker-remove-fail)
+H=$(new_home electron-fail)
 run_install "$H" >/dev/null
-setup_docker "$H" --gpu off --port 4329 --whisper-model base --engine pi
-run_gs "$H" start >/dev/null 2>&1 || fail "start before docker remove failure"
-COMPOSE="$H/.local/share/gs-transcriptor/docker/compose.yaml"
-for mode in daemon down; do
-	reset_scenario
-	if [ "$mode" = daemon ]; then TEST_DOCKER_DAEMON=fail; else TEST_COMPOSE_DOWN=fail; fi
-	set +e; out=$(run_gs "$H" uninstall 2>&1); rc=$?; set -e
-	[ "$rc" -ne 0 ] || fail "uninstall should fail when docker is $mode: $out"
-	assert_contains "$out" "docker compose -p gs-transcriptor -f $COMPOSE down --volumes" "docker_remove hint ($mode)"
-	[ -f "$COMPOSE" ] && [ -d "$H/.local/share/gs-transcriptor/app" ] || fail "docker remove failure ($mode) deleted compose or app"
-done
-reset_scenario
-pass "docker_remove keeps compose and prints the finish command when Docker is unavailable or down fails"
+run_gs "$H" --reconfigure --mode docker --gpu off --port 4322 --whisper-model base --engine pi </dev/null >/dev/null 2>&1
+install_electron_stub "$H"
+TEST_ELECTRON_EXIT=7
+set +e
+out=$(run_gs "$H" </dev/null 2>"$TMP_ROOT/err")
+rc=$?
+set -e
+[ "$rc" -eq 7 ] || fail "electron failure exit code expected 7, got $rc ($out)"
+stop_line=$(line_of 'docker compose .* stop$' "$H/stub.log")
+electron_line=$(line_of '^electron \.$' "$H/stub.log")
+[ -n "$stop_line" ] && [ -n "$electron_line" ] || fail "electron failure did not stop the stack"
+[ "$electron_line" -lt "$stop_line" ] || fail "stop must run after failed Electron"
+pass "Electron failure still stops the docker stack and propagates the exit code"
 
-# --- Linux GPU auto with nvidia-smi + GS_TRANSCRIPTOR_IMAGE tag override
+# --- SIGTERM stops the backend and the attached Electron ---------------------
+reset_scenario
+H=$(new_home signal)
+run_install "$H" >/dev/null
+run_gs "$H" --reconfigure --mode docker --gpu off --port 4324 --whisper-model base --engine pi </dev/null >/dev/null 2>&1
+install_electron_stub "$H"
+TEST_ELECTRON_SLEEP=30
+env HOME="$H" PATH="$STUB_BIN:$PATH" STUB_LOG="$H/stub.log" \
+	STUB_ELECTRON_LOG="$H/electron.log" STUB_ELECTRON_EXIT=0 STUB_ELECTRON_SLEEP=30 \
+	STUB_OS=Linux STUB_DOCKER_DAEMON=ok STUB_COMPOSE=ok STUB_COMPOSE_DOWN=ok \
+	STUB_CURL=ok STUB_NVIDIA=fail STUB_UID=1000 STUB_GID=1000 STUB_RUNNING=running \
+	GS_TRANSCRIPTOR_HEALTH_TIMEOUT=5 GS_TRANSCRIPTOR_IMAGE="" \
+	"$H/.local/bin/gs-transcriptor" </dev/null >"$TMP_ROOT/out" 2>"$TMP_ROOT/err" &
+CLI_PID=$!
+tries=0
+while [ ! -f "$H/electron.log" ] && [ "$tries" -lt 100 ]; do
+	sleep 0.1
+	tries=$((tries + 1))
+done
+[ -f "$H/electron.log" ] || fail "signal test: Electron never started"
+kill -TERM "$CLI_PID" 2>/dev/null || true
+set +e
+wait "$CLI_PID"
+rc=$?
+set -e
+CLI_PID=""
+[ "$rc" -ne 0 ] || fail "signal test: CLI should exit non-zero after SIGTERM"
+stop_line=$(line_of 'docker compose .* stop$' "$H/stub.log")
+[ -n "$stop_line" ] || fail "SIGTERM did not stop the docker stack"
+ep=$(sed -n 's/^pid=//p' "$H/electron.log" | head -1)
+if [ -n "$ep" ] && kill -0 "$ep" 2>/dev/null; then
+	fail "SIGTERM left Electron pid $ep running"
+fi
+pass "SIGTERM stops the backend and the attached Electron"
+
+# --- Linux GPU auto with nvidia-smi + GS_TRANSCRIPTOR_IMAGE tag override -------
 reset_scenario
 TEST_NVIDIA=ok
 TEST_IMAGE=v1.2.3
 H=$(new_home linux-gpu)
 run_install "$H" >/dev/null
-setup_docker "$H" --gpu auto --port 4322 --whisper-model small --engine pi
-if ! run_gs "$H" start >/dev/null 2>"$TMP_ROOT/err"; then
-	fail "linux gpu start exited non-zero: $(cat "$TMP_ROOT/err")"
-fi
+run_gs "$H" --reconfigure --mode docker --gpu auto --port 4323 --whisper-model small --engine pi </dev/null >/dev/null 2>&1
+install_electron_stub "$H"
+run_gs "$H" </dev/null >/dev/null 2>&1 || fail "linux gpu launch exited non-zero"
 COMPOSE="$H/.local/share/gs-transcriptor/docker/compose.yaml"
 assert_file_contains "$COMPOSE" "ghcr.io/ancientgear/gs-dot:v1.2.3-gpu" "GPU tag uses GS_TRANSCRIPTOR_IMAGE override"
 assert_file_contains "$COMPOSE" "gpus: all" "GPU compose requests gpus: all"
@@ -303,13 +367,14 @@ assert_file_contains "$COMPOSE" "WHISPER_MODEL: 'small'" "GPU whisper model"
 assert_file_contains "$COMPOSE" "WHISPER_COMPUTE_TYPE: 'float16'" "GPU compute type"
 pass "GPU=auto on Linux pulls the -gpu tag with gpus: all and honors GS_TRANSCRIPTOR_IMAGE"
 
-# --- Linux GPU auto without nvidia-smi stays CPU
+# --- Linux GPU auto without nvidia-smi stays CPU ------------------------------
 reset_scenario
 TEST_NVIDIA=fail
 H=$(new_home linux-cpu-fallback)
 run_install "$H" >/dev/null
-setup_docker "$H" --gpu auto --port 4323 --whisper-model base --engine pi
-run_gs "$H" start >/dev/null 2>&1 || fail "linux cpu fallback start exited non-zero"
+run_gs "$H" --reconfigure --mode docker --gpu auto --port 4325 --whisper-model base --engine pi </dev/null >/dev/null 2>&1
+install_electron_stub "$H"
+run_gs "$H" </dev/null >/dev/null 2>&1 || fail "linux cpu fallback launch exited non-zero"
 COMPOSE="$H/.local/share/gs-transcriptor/docker/compose.yaml"
 assert_file_contains "$COMPOSE" "ghcr.io/ancientgear/gs-dot:latest" "fallback CPU image"
 assert_file_not_contains "$COMPOSE" "ghcr.io/ancientgear/gs-dot:latest-gpu" "fallback must not use the GPU tag"
@@ -317,15 +382,16 @@ assert_file_not_contains "$COMPOSE" "gpus" "fallback must not request gpus"
 assert_file_contains "$COMPOSE" "WHISPER_DEVICE: 'cpu'" "fallback whisper device"
 pass "GPU=auto on Linux stays CPU when nvidia-smi fails"
 
-# --- macOS: GPU always off even with --gpu on and nvidia-smi present
+# --- macOS: GPU always off even with --gpu on and nvidia-smi present ----------
 reset_scenario
 TEST_OS=Darwin
 TEST_NVIDIA=ok
 H=$(new_home macos)
 run_install "$H" >/dev/null
-setup_docker "$H" --gpu on --port 4473 --whisper-model small --engine pi
-if ! out=$(run_gs "$H" start 2>"$TMP_ROOT/err"); then
-	fail "macOS start exited non-zero: $out $(cat "$TMP_ROOT/err")"
+run_gs "$H" --reconfigure --mode docker --gpu on --port 4473 --whisper-model small --engine pi </dev/null >/dev/null 2>&1
+install_electron_stub "$H"
+if ! out=$(run_gs "$H" </dev/null 2>"$TMP_ROOT/err"); then
+	fail "macOS launch exited non-zero: $out $(cat "$TMP_ROOT/err")"
 fi
 COMPOSE="$H/.local/share/gs-transcriptor/docker/compose.yaml"
 assert_file_contains "$COMPOSE" "ghcr.io/ancientgear/gs-dot:latest" "macOS CPU image"
@@ -333,8 +399,9 @@ assert_file_not_contains "$COMPOSE" "ghcr.io/ancientgear/gs-dot:latest-gpu" "mac
 assert_file_not_contains "$COMPOSE" "gpus" "macOS must never request gpus"
 assert_file_contains "$COMPOSE" "WHISPER_DEVICE: 'cpu'" "macOS whisper device"
 assert_contains "$(cat "$TMP_ROOT/err")" "GPU no disponible en Darwin" "macOS GPU notice"
-# On macOS the host bind mount keeps the host uid, so a host uid != 1000 gets
-# the same user mapping and volume chown as Linux (the image runs as uid 1000).
+pass "macOS stays CPU even with --gpu on and launches Electron attached"
+
+# macOS foreign uid maps user: and chowns the engine volume.
 HOME="$H" PATH="$STUB_BIN:$PATH" STUB_LOG="$H/stub.log" STUB_OS=Darwin \
 	STUB_UID=501 STUB_GID=20 \
 	sh -c '. "$1/lib/gs-transcriptor/common.sh"; . "$1/lib/gs-transcriptor/daemon.sh"; . "$1/lib/gs-transcriptor/docker.sh"; MODE=docker; GPU=off; PORT=4473; WHISPER_MODEL=small; docker_write_compose off' \
@@ -343,17 +410,15 @@ assert_file_contains "$COMPOSE" 'user: "501:20"' "macOS maps the host uid for th
 assert_file_contains "$COMPOSE" "gs-transcriptor-init" "macOS chowns the engine volume for a foreign uid"
 assert_file_contains "$COMPOSE" "chown -R 501:20 /home/app" "macOS init service chowns to the host gid"
 assert_file_contains "$COMPOSE" "condition: service_completed_successfully" "macOS main waits for init"
-pass "macOS stays CPU even with --gpu on and maps a foreign host uid"
+pass "macOS maps a foreign host uid and chowns the volume once"
 
-# --- Linux host uid != 1000: user mapping plus one-shot init chown
+# --- Linux host uid != 1000: user mapping plus one-shot init chown -----------
 reset_scenario
-TEST_UID=1234
-TEST_GID=1234
 H=$(new_home other-uid)
 run_install "$H" >/dev/null
 HOME="$H" PATH="$STUB_BIN:$PATH" STUB_LOG="$H/stub.log" STUB_OS=Linux \
 	STUB_UID=1234 STUB_GID=1234 \
-	sh -c '. "$1/lib/gs-transcriptor/common.sh"; . "$1/lib/gs-transcriptor/daemon.sh"; . "$1/lib/gs-transcriptor/docker.sh"; MODE=docker; GPU=off; PORT=4325; WHISPER_MODEL=base; docker_write_compose off' \
+	sh -c '. "$1/lib/gs-transcriptor/common.sh"; . "$1/lib/gs-transcriptor/daemon.sh"; . "$1/lib/gs-transcriptor/docker.sh"; MODE=docker; GPU=off; PORT=4326; WHISPER_MODEL=base; docker_write_compose off' \
 	sh "$H/.local/share/gs-transcriptor/app" || fail "docker_write_compose failed for uid 1234"
 COMPOSE="$H/.local/share/gs-transcriptor/docker/compose.yaml"
 assert_file_contains "$COMPOSE" 'user: "1234:1234"' "uid mapping on the main service"
@@ -362,46 +427,131 @@ assert_file_contains "$COMPOSE" "chown -R 1234:1234 /home/app" "init service cho
 assert_file_contains "$COMPOSE" "condition: service_completed_successfully" "main waits for init"
 pass "Linux host uid != 1000 maps user: and chowns the named volume once"
 
-# --- clear errors: stopped daemon, missing compose, missing docker
+# --- missing Electron in docker mode -----------------------------------------
+reset_scenario
+H=$(new_home docker-no-electron)
+run_install "$H" >/dev/null
+run_gs "$H" --reconfigure --mode docker --gpu off --port 4328 --whisper-model base --engine pi </dev/null >/dev/null 2>&1
+set +e
+out=$(run_gs "$H" </dev/null 2>"$TMP_ROOT/err")
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "docker launch without Electron should fail"
+assert_eq "$(cat "$TMP_ROOT/err")" "gs-transcriptor: error: falta la app de escritorio (Electron) en $H/.local/share/gs-transcriptor/app/desktop/node_modules/.bin/electron; reinstalá con install.sh" "missing Electron error (docker)"
+assert_file_absent "$H/.local/share/gs-transcriptor/docker/compose.yaml" "missing Electron must not write compose"
+[ ! -f "$H/stub.log" ] || assert_not_contains "$(cat "$H/stub.log")" "docker" "missing Electron must not run docker"
+pass "missing Electron fails before starting the docker backend"
+
+# --- clear errors: stopped daemon, missing compose, missing docker -----------
 reset_scenario
 TEST_DOCKER_DAEMON=fail
 H=$(new_home daemon-down)
 run_install "$H" >/dev/null
-setup_docker "$H" --gpu off --port 4326 --whisper-model base --engine pi
+run_gs "$H" --reconfigure --mode docker --gpu off --port 4327 --whisper-model base --engine pi </dev/null >/dev/null 2>&1
+install_electron_stub "$H"
 set +e
-out=$(run_gs "$H" start 2>"$TMP_ROOT/err")
+out=$(run_gs "$H" </dev/null 2>"$TMP_ROOT/err")
 rc=$?
 set -e
-[ "$rc" -ne 0 ] || fail "start with a stopped docker daemon should fail"
+[ "$rc" -ne 0 ] || fail "launch with a stopped docker daemon should fail"
 assert_eq "$(cat "$TMP_ROOT/err")" "gs-transcriptor: error: el daemon de Docker no está corriendo (arrancá Docker e intentá de nuevo)" "stopped docker daemon error"
 assert_file_absent "$H/.local/share/gs-transcriptor/docker/compose.yaml" "stopped daemon must not write compose"
+[ ! -e "$H/electron.log" ] || fail "stopped docker daemon must not run Electron"
 
 reset_scenario
 TEST_COMPOSE=fail
 H=$(new_home compose-missing)
 run_install "$H" >/dev/null
-setup_docker "$H" --gpu off --port 4327 --whisper-model base --engine pi
+run_gs "$H" --reconfigure --mode docker --gpu off --port 4329 --whisper-model base --engine pi </dev/null >/dev/null 2>&1
+install_electron_stub "$H"
 set +e
-out=$(run_gs "$H" start 2>"$TMP_ROOT/err")
+out=$(run_gs "$H" </dev/null 2>"$TMP_ROOT/err")
 rc=$?
 set -e
-[ "$rc" -ne 0 ] || fail "start without docker compose should fail"
+[ "$rc" -ne 0 ] || fail "launch without docker compose should fail"
 assert_eq "$(cat "$TMP_ROOT/err")" "gs-transcriptor: error: falta Docker Compose v2 ('docker compose')" "missing docker compose error"
+[ ! -e "$H/electron.log" ] || fail "missing docker compose must not run Electron"
 
 reset_scenario
 H=$(new_home no-docker)
 run_install "$H" >/dev/null
-setup_docker "$H" --gpu off --port 4328 --whisper-model base --engine pi
+run_gs "$H" --reconfigure --mode docker --gpu off --port 4330 --whisper-model base --engine pi </dev/null >/dev/null 2>&1
+install_electron_stub "$H"
 MINBIN="$TMP_ROOT/minbin"
 mkdir -p "$MINBIN"
 ln -s "$(command -v dirname)" "$MINBIN/dirname"
 ln -s "$(command -v readlink)" "$MINBIN/readlink"
 set +e
-out=$(HOME="$H" PATH="$MINBIN" "$H/.local/bin/gs-transcriptor" start 2>&1)
+out=$(HOME="$H" XDG_CONFIG_HOME="$H/.config" PATH="$MINBIN" "$H/.local/bin/gs-transcriptor" </dev/null 2>&1)
 rc=$?
 set -e
-[ "$rc" -ne 0 ] || fail "start without docker should fail"
+[ "$rc" -ne 0 ] || fail "launch without docker should fail"
 assert_eq "$out" "gs-transcriptor: error: falta docker (necesitás Docker instalado para el modo docker)" "missing docker error"
 pass "missing docker, missing compose and a stopped daemon give exact Spanish errors"
+
+# --- uninstall keeps data without --purge and removes it with --purge --------
+reset_scenario
+H=$(new_home uninstall-docker)
+run_install "$H" >/dev/null
+run_gs "$H" --reconfigure --mode docker --gpu off --port 4331 --whisper-model base --engine pi </dev/null >/dev/null 2>&1
+install_electron_stub "$H"
+BIND_DIR="$H/.config/gs-transcriptor/docker"
+mkdir -p "$BIND_DIR"
+chmod 700 "$BIND_DIR"
+SECRET="docker-uninstall-secret"
+printf '%s\n' "$SECRET" >"$BIND_DIR/token"
+chmod 600 "$BIND_DIR/token"
+run_gs "$H" </dev/null >/dev/null 2>&1 || fail "docker launch before uninstall failed"
+if ! out=$(run_gs "$H" --uninstall 2>&1); then
+	fail "--uninstall exited non-zero in docker mode: $out"
+fi
+assert_file_contains "$H/stub.log" "down --volumes" "uninstall runs compose down --volumes"
+assert_file_absent "$H/.local/share/gs-transcriptor/docker" "uninstall left the generated compose dir"
+[ -f "$BIND_DIR/token" ] || fail "non-purge uninstall removed the docker config dir"
+assert_not_contains "$out" "$SECRET" "uninstall output"
+assert_contains "$out" "desinstalado" "uninstall output"
+assert_contains "$out" "se conserva" "non-purge uninstall says what was kept"
+pass "uninstall removes volumes and the generated compose dir, keeping the bind dir"
+
+# --uninstall --purge removes the docker bind dir and leaves ~/.config/gs-dot alone
+reset_scenario
+H=$(new_home purge-docker)
+run_install "$H" >/dev/null
+run_gs "$H" --reconfigure --mode docker --gpu off --port 4332 --whisper-model base --engine pi </dev/null >/dev/null 2>&1
+mkdir -p "$H/.config/gs-transcriptor/docker" "$H/.config/gs-dot"
+chmod 700 "$H/.config/gs-transcriptor/docker"
+SECRET="docker-purge-secret"
+printf '%s\n' "$SECRET" >"$H/.config/gs-transcriptor/docker/token"
+chmod 600 "$H/.config/gs-transcriptor/docker/token"
+printf 'unrelated\n' >"$H/.config/gs-dot/token"
+if ! out=$(run_gs "$H" --uninstall --purge 2>&1); then
+	fail "--uninstall --purge exited non-zero in docker mode: $out"
+fi
+[ ! -e "$H/.config/gs-transcriptor" ] || fail "--uninstall --purge left the config dir"
+[ -f "$H/.config/gs-dot/token" ] || fail "--uninstall --purge removed unrelated ~/.config/gs-dot in docker mode"
+assert_contains "$out" "clave de acceso" "docker purge mentions the access key"
+assert_not_contains "$out" "$SECRET" "docker purge output"
+pass "--uninstall --purge removes the docker bind dir and leaves ~/.config/gs-dot"
+
+# --- docker_remove keeps compose and prints the finish command on failure ----
+reset_scenario
+H=$(new_home docker-remove-fail)
+run_install "$H" >/dev/null
+run_gs "$H" --reconfigure --mode docker --gpu off --port 4333 --whisper-model base --engine pi </dev/null >/dev/null 2>&1
+install_electron_stub "$H"
+run_gs "$H" </dev/null >/dev/null 2>&1 || fail "docker launch before remove failure failed"
+COMPOSE="$H/.local/share/gs-transcriptor/docker/compose.yaml"
+for mode in daemon down; do
+	reset_scenario
+	if [ "$mode" = daemon ]; then TEST_DOCKER_DAEMON=fail; else TEST_COMPOSE_DOWN=fail; fi
+	set +e
+	out=$(run_gs "$H" --uninstall 2>&1)
+	rc=$?
+	set -e
+	[ "$rc" -ne 0 ] || fail "uninstall should fail when docker is $mode: $out"
+	assert_contains "$out" "docker compose -p gs-transcriptor -f $COMPOSE down --volumes" "docker_remove hint ($mode)"
+	[ -f "$COMPOSE" ] && [ -d "$H/.local/share/gs-transcriptor/app" ] || fail "docker remove failure ($mode) deleted compose or app"
+done
+pass "docker_remove keeps compose and prints the finish command when Docker is unavailable or down fails"
 
 printf 'all tests passed\n'

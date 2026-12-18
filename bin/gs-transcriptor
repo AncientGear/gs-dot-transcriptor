@@ -36,18 +36,21 @@ done
 
 usage() {
 	cat <<'USAGE'
-uso: gs-transcriptor <comando> [opciones]
+uso: gs-transcriptor [opciones]
 
-Comandos:
-  gs-transcriptor setup      # asistente: modo, GPU, puerto, idiomas, motor
-  gs-transcriptor start      # arranca según el modo elegido
-  gs-transcriptor status | logs | stop
-  gs-transcriptor update     # actualiza y pide reiniciar con gs-transcriptor start
-  gs-transcriptor uninstall  # desinstala (--purge borra también la configuración y la clave)
-  gs-transcriptor config     # imprime la configuración guardada (sin secretos)
-  gs-transcriptor help | --version
+Sin argumentos abre la app de escritorio y arranca el backend según la
+configuración guardada; si todavía no está configurado, pide los datos
+(modo, GPU, puerto, idiomas, motor, modelo Whisper), los guarda y arranca.
+Cerrar la app detiene todo.
 
-Opciones de setup (si no hay flags y hay terminal, abre el asistente):
+Opciones:
+  --reconfigure [opciones]   vuelve a configurar (asistente o flags)
+  --uninstall [--purge]      desinstala (--purge borra también la configuración y la clave)
+  --update                   actualiza la instalación y pide volver a abrir la app
+  --help, -h                 muestra esta ayuda
+  --version, -V              muestra la versión
+
+Opciones de --reconfigure (si no hay flags y hay terminal, abre el asistente):
   --mode daemon|docker
   --gpu auto|on|off
   --port <n>                     (por defecto 4318)
@@ -60,6 +63,11 @@ USAGE
 
 err_usage() {
 	printf 'gs-transcriptor: error: %s\n' "$*" >&2
+	exit 2
+}
+
+err_unexpected() {
+	printf "gs-transcriptor: error: argumento inesperado '%s'; uso: gs-transcriptor [--reconfigure [opciones] | --uninstall [--purge] | --update | --help | --version]\n" "$1" >&2
 	exit 2
 }
 
@@ -130,7 +138,7 @@ ask_value() {
 	fi
 }
 
-cmd_setup() {
+cmd_configure() {
 	gs_any_flag=0
 	gs_mode=""
 	gs_gpu=""
@@ -188,10 +196,10 @@ cmd_setup() {
 				usage; exit 0 ;;
 			--)
 				shift
-				[ $# -eq 0 ] || err_usage "argumento inesperado '$1'"
+				[ $# -eq 0 ] || err_unexpected "$1"
 				break ;;
 			*)
-				err_usage "opción desconocida '$1'" ;;
+				err_unexpected "$1" ;;
 		esac
 	done
 
@@ -301,48 +309,125 @@ cmd_setup() {
 		exit 1
 	fi
 	printf 'gs-transcriptor: configuración guardada en %s\n' "$GS_TRANSCRIPTOR_INSTALL_ENV"
-	printf 'gs-transcriptor: siguiente paso: gs-transcriptor start\n'
+}
+
+cmd_reconfigure() {
+	cmd_configure "$@"
+	printf 'gs-transcriptor: para abrir la app corré gs-transcriptor\n'
 }
 
 require_config() {
 	if [ ! -f "$GS_TRANSCRIPTOR_INSTALL_ENV" ]; then
-		printf 'gs-transcriptor: todavía no está configurado; corré gs-transcriptor setup\n' >&2
+		printf 'gs-transcriptor: error: no hay configuración guardada; corré gs-transcriptor --reconfigure con las opciones\n' >&2
 		exit 1
 	fi
 	if ! load_config; then
-		printf 'gs-transcriptor: no pude leer %s; corré gs-transcriptor setup\n' "$GS_TRANSCRIPTOR_INSTALL_ENV" >&2
+		printf 'gs-transcriptor: no pude leer %s; corré gs-transcriptor --reconfigure\n' "$GS_TRANSCRIPTOR_INSTALL_ENV" >&2
 		exit 1
 	fi
 }
 
-dispatch_mode() {
-	gs_action=$1
-	shift
-	[ $# -eq 0 ] || err_usage "argumento inesperado '$1'"
-	require_config
+launch_require_electron() {
+	gs_electron_bin="$GS_TRANSCRIPTOR_APP_DIR/desktop/node_modules/.bin/electron"
+	if [ ! -x "$gs_electron_bin" ]; then
+		printf 'gs-transcriptor: error: falta la app de escritorio (Electron) en %s; reinstalá con install.sh\n' "$gs_electron_bin" >&2
+		exit 1
+	fi
+}
+
+launch_daemon() {
+	daemon_require_python
+	gs_launch_gpu=$(daemon_gpu_state)
+	if [ "${GPU:-auto}" = "on" ] && [ "$gs_launch_gpu" != "on" ]; then
+		printf 'gs-transcriptor: aviso: GPU no disponible en %s; Whisper usa CPU\n' "$(uname -s)" >&2
+	fi
+	daemon_ensure_venv "$gs_launch_gpu"
+	daemon_write_env "$gs_launch_gpu"
+	# Export exactly what the app's spawn mode needs: the app inherits this env
+	# for the daemon child and uses GS_DOT_PYTHON / GS_DOT_PORT itself.
+	unset TRANSLATOR TRANSLATOR_CMD GS_DOT_URL GS_DOT_TOKEN_FILE 2>/dev/null || true
+	set -a
+	# shellcheck disable=SC1090
+	. "$DAEMON_ENV_FILE"
+	set +a
+	export GS_DOT_PYTHON="$DAEMON_VENV/bin/python"
+	if ! cd "$GS_TRANSCRIPTOR_APP_DIR/desktop"; then
+		printf 'gs-transcriptor: error: no pude entrar a %s\n' "$GS_TRANSCRIPTOR_APP_DIR/desktop" >&2
+		exit 1
+	fi
+	exec ./node_modules/.bin/electron .
+}
+
+gs_docker_stop_backend() {
+	[ "${gs_docker_stopped:-1}" -eq 0 ] || return 0
+	gs_docker_stopped=1
+	docker_stop_attached
+}
+
+gs_docker_interrupt() {
+	gs_interrupt_code=$1
+	if [ -n "${gs_electron_pid:-}" ]; then
+		kill "$gs_electron_pid" 2>/dev/null || true
+	fi
+	gs_docker_stop_backend >/dev/null 2>&1 || true
+	exit "$gs_interrupt_code"
+}
+
+launch_docker() {
+	docker_start || exit 1
+	gs_docker_stopped=0
+	gs_electron_pid=""
+	trap 'gs_docker_interrupt 130' INT
+	trap 'gs_docker_interrupt 143' TERM
+	(
+		cd "$GS_TRANSCRIPTOR_APP_DIR/desktop" || exit 1
+		GS_DOT_URL="http://127.0.0.1:${PORT:-4318}" \
+		GS_DOT_TOKEN_FILE="$DOCKER_TOKEN_FILE" \
+		exec ./node_modules/.bin/electron .
+	) &
+	gs_electron_pid=$!
+	gs_electron_rc=0
+	wait "$gs_electron_pid" || gs_electron_rc=$?
+	gs_electron_pid=""
+	gs_stop_rc=0
+	gs_docker_stop_backend || gs_stop_rc=$?
+	trap - INT TERM
+	if [ "$gs_electron_rc" -ne 0 ]; then
+		exit "$gs_electron_rc"
+	fi
+	if [ "$gs_stop_rc" -ne 0 ]; then
+		exit "$gs_stop_rc"
+	fi
+	return 0
+}
+
+launch_mode() {
+	launch_require_electron
 	case "${MODE:-}" in
-		daemon)
-			"daemon_${gs_action}" "$@"
-			;;
-		docker)
-			"docker_${gs_action}" "$@"
-			;;
+		daemon) launch_daemon ;;
+		docker) launch_docker ;;
 		*)
-			printf "gs-transcriptor: error: modo guardado inválido '%s'; corré gs-transcriptor setup\n" "${MODE:-}" >&2
+			printf "gs-transcriptor: error: modo guardado inválido '%s'; corré gs-transcriptor --reconfigure\n" "${MODE:-}" >&2
 			exit 1
 			;;
 	esac
 }
 
-cmd_config() {
-	if ! print_config; then
-		printf 'gs-transcriptor: todavía no está configurado; corré gs-transcriptor setup\n' >&2
-		exit 1
+cmd_launch() {
+	[ $# -eq 0 ] || err_unexpected "$1"
+	if [ ! -f "$GS_TRANSCRIPTOR_INSTALL_ENV" ]; then
+		if [ ! -t 0 ]; then
+			printf 'gs-transcriptor: error: no hay configuración guardada; corré gs-transcriptor --reconfigure con las opciones\n' >&2
+			exit 1
+		fi
+		cmd_configure
 	fi
+	require_config
+	launch_mode
 }
 
 cmd_update() {
-	[ $# -eq 0 ] || err_usage "argumento inesperado '$1'"
+	[ $# -eq 0 ] || err_unexpected "$1"
 	if [ -d "$GS_TRANSCRIPTOR_APP_DIR/.git" ] && command -v git >/dev/null 2>&1; then
 		printf 'gs-transcriptor: actualizando con git en %s\n' "$GS_TRANSCRIPTOR_APP_DIR"
 		if ! git -C "$GS_TRANSCRIPTOR_APP_DIR" pull --ff-only; then
@@ -360,7 +445,7 @@ cmd_update() {
 	else
 		gs_update_download
 	fi
-	printf "gs-transcriptor: actualizado; corré 'gs-transcriptor start' de nuevo\n"
+	printf 'gs-transcriptor: actualizado; volvé a abrir la app con gs-transcriptor\n'
 }
 
 gs_update_download() {
@@ -382,10 +467,8 @@ cmd_uninstall() {
 		case "$1" in
 			--purge)
 				gs_purge=1; shift ;;
-			-h|--help)
-				usage; exit 0 ;;
 			*)
-				err_usage "opción desconocida '$1'" ;;
+				err_unexpected "$1" ;;
 		esac
 	done
 
@@ -395,8 +478,8 @@ cmd_uninstall() {
 		if load_config 2>/dev/null; then
 			gs_uninstall_mode="${MODE:-}"
 			case "$MODE" in
-				daemon) ( daemon_stop ) >/dev/null 2>&1 || true; ( daemon_remove ) || gs_remove_failed=1 ;;
-				docker) ( docker_stop ) >/dev/null 2>&1 || true; ( docker_remove ) || gs_remove_failed=1 ;;
+				daemon) ( daemon_remove ) || gs_remove_failed=1 ;;
+				docker) ( docker_remove ) || gs_remove_failed=1 ;;
 			esac
 		fi
 	fi
@@ -488,21 +571,23 @@ cmd_uninstall() {
 	printf 'gs-transcriptor: desinstalado\n'
 }
 
-cmd="${1:-help}"
+cmd="${1:-}"
 if [ $# -gt 0 ]; then
 	shift
 fi
 
 case "$cmd" in
-	setup) cmd_setup "$@" ;;
-	start) dispatch_mode start "$@" ;;
-	stop) dispatch_mode stop "$@" ;;
-	status) dispatch_mode status "$@" ;;
-	logs) dispatch_mode logs "$@" ;;
-	update) cmd_update "$@" ;;
-	uninstall) cmd_uninstall "$@" ;;
-	config) cmd_config "$@" ;;
-	help|-h|--help) usage ;;
-	--version|-V) printf 'gs-transcriptor %s\n' "$GS_TRANSCRIPTOR_VERSION" ;;
-	*) err_usage "comando desconocido '$cmd' (probá gs-transcriptor help)" ;;
+	'') cmd_launch "$@" ;;
+	--reconfigure) cmd_reconfigure "$@" ;;
+	--uninstall) cmd_uninstall "$@" ;;
+	--update) cmd_update "$@" ;;
+	--help|-h)
+		[ $# -eq 0 ] || err_unexpected "$1"
+		usage
+		;;
+	--version|-V)
+		[ $# -eq 0 ] || err_unexpected "$1"
+		printf 'gs-transcriptor %s\n' "$GS_TRANSCRIPTOR_VERSION"
+		;;
+	*) err_unexpected "$cmd" ;;
 esac

@@ -1,20 +1,20 @@
 #!/bin/sh
-# Daemon mode tests for gs-transcriptor (T2). POSIX sh, no external runner.
+# Daemon mode tests for gs-transcriptor (T2, S2). POSIX sh, no external runner.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 unset XDG_CONFIG_HOME GS_TRANSCRIPTOR_HOME GS_TRANSCRIPTOR_BIN_DIR GS_TRANSCRIPTOR_REPO GS_TRANSCRIPTOR_REF || true
 TMP_ROOT=$(mktemp -d -t gs-transcriptor-daemon-tests.XXXXXX)
 STUB_BIN="$TMP_ROOT/stub-bin"
+STRAY_PID=""
 
 cleanup() {
-	if [ -d "$TMP_ROOT" ]; then
-		for pidf in $(find "$TMP_ROOT" -name daemon.pid -type f 2>/dev/null); do
-			pid=$(cat "$pidf" 2>/dev/null || true)
-			[ -n "$pid" ] && kill "$pid" 2>/dev/null || true
-		done
+	if [ -n "${STRAY_PID:-}" ]; then
+		kill "$STRAY_PID" 2>/dev/null || true
 	fi
-	rm -rf "$TMP_ROOT"
+	if [ -d "$TMP_ROOT" ]; then
+		rm -rf "$TMP_ROOT"
+	fi
 }
 trap cleanup 0 1 2 15
 
@@ -58,6 +58,16 @@ assert_file_contains() {
 assert_file_absent() {
 	[ ! -e "$1" ] || fail "$2: unexpected file $1"
 }
+assert_line() {
+	if ! grep -Fx -- "$2" "$1" >/dev/null 2>&1; then
+		fail "$3: $1 does not have line [$2]"
+	fi
+}
+assert_no_line_prefix() {
+	if grep -E -- "^$2" "$1" >/dev/null 2>&1; then
+		fail "$3: $1 unexpectedly has line starting with [$2]"
+	fi
+}
 assert_key_absent() {
 	if [ -f "$1" ] && grep -F -- "$2" "$1" >/dev/null 2>&1; then
 		fail "$3: access key leaked in $1"
@@ -83,13 +93,10 @@ run_install() {
 reset_scenario() {
 	TEST_OS=Linux
 	TEST_SYSTEMCTL=ok
-	TEST_SYSTEMCTL_STOP=ok
 	TEST_SYSTEMCTL_DISABLE=ok
 	TEST_NVIDIA=ok
-	TEST_CURL=ok
 	TEST_PYTHON_OLD=0
-	TEST_LAUNCHCTL=loaded
-	TEST_HEALTH_TIMEOUT=120
+	TEST_ELECTRON_EXIT=0
 }
 
 run_gs() {
@@ -98,22 +105,32 @@ run_gs() {
 	HOME="$home" \
 	PATH="$STUB_BIN:$PATH" \
 	STUB_LOG="$home/stub.log" \
+	STUB_ELECTRON_LOG="$home/electron.log" \
+	STUB_ELECTRON_EXIT="${TEST_ELECTRON_EXIT:-0}" \
 	STUB_OS="${TEST_OS:-Linux}" \
 	STUB_SYSTEMCTL="${TEST_SYSTEMCTL:-ok}" \
-	STUB_SYSTEMCTL_STOP="${TEST_SYSTEMCTL_STOP:-ok}" \
 	STUB_SYSTEMCTL_DISABLE="${TEST_SYSTEMCTL_DISABLE:-ok}" \
 	STUB_NVIDIA="${TEST_NVIDIA:-ok}" \
-	STUB_CURL="${TEST_CURL:-ok}" \
 	STUB_PYTHON_OLD="${TEST_PYTHON_OLD:-0}" \
-	STUB_LAUNCHCTL="${TEST_LAUNCHCTL:-loaded}" \
-	GS_TRANSCRIPTOR_HEALTH_TIMEOUT="${TEST_HEALTH_TIMEOUT:-120}" \
+	GS_TRANSCRIPTOR_HEALTH_TIMEOUT=5 \
 	"$home/.local/bin/gs-transcriptor" "$@"
 }
 
-setup_daemon() {
+install_electron_stub() {
 	home=$1
-	shift
-	run_gs "$home" setup --mode daemon "$@" </dev/null >/dev/null 2>&1 || fail "setup failed for $home"
+	edir="$home/.local/share/gs-transcriptor/app/desktop/node_modules/.bin"
+	mkdir -p "$edir"
+	cat >"$edir/electron" <<'EOF'
+#!/bin/sh
+{
+	printf 'cwd=%s\n' "$(pwd)"
+	printf 'argv=%s\n' "$*"
+	env | sort
+} >"${STUB_ELECTRON_LOG:?}"
+printf 'electron %s\n' "$*" >>"${STUB_LOG:-/dev/null}"
+exit "${STUB_ELECTRON_EXIT:-0}"
+EOF
+	chmod +x "$edir/electron"
 }
 
 make_stubs() {
@@ -139,10 +156,7 @@ EOF
 printf 'systemctl %s\n' "$*" >>"${STUB_LOG:-/dev/null}"
 [ "${STUB_SYSTEMCTL:-ok}" = ok ] || exit 1
 case " $* " in
-  *" stop "*) [ "${STUB_SYSTEMCTL_STOP:-ok}" = ok ] || exit 1 ;;
   *" disable "*) [ "${STUB_SYSTEMCTL_DISABLE:-ok}" = ok ] || exit 1 ;;
-  *" is-active "*) printf 'active\n'; exit 0 ;;
-  *" is-enabled "*) printf 'enabled\n'; exit 0 ;;
 esac
 exit 0
 EOF
@@ -151,34 +165,9 @@ EOF
 	cat >"$STUB_BIN/launchctl" <<'EOF'
 #!/bin/sh
 printf 'launchctl %s\n' "$*" >>"${STUB_LOG:-/dev/null}"
-if [ "${1:-}" = print ]; then
-  [ "${STUB_LAUNCHCTL:-loaded}" = loaded ] || exit 1
-fi
 exit 0
 EOF
 	chmod +x "$STUB_BIN/launchctl"
-
-	cat >"$STUB_BIN/curl" <<'EOF'
-#!/bin/sh
-printf 'curl %s\n' "$*" >>"${STUB_LOG:-/dev/null}"
-[ "${STUB_CURL:-ok}" = ok ] || exit 7
-exit 0
-EOF
-	chmod +x "$STUB_BIN/curl"
-
-	cat >"$STUB_BIN/journalctl" <<'EOF'
-#!/bin/sh
-printf 'journalctl %s\n' "$*" >>"${STUB_LOG:-/dev/null}"
-exit 0
-EOF
-	chmod +x "$STUB_BIN/journalctl"
-
-	cat >"$STUB_BIN/tail" <<'EOF'
-#!/bin/sh
-printf 'tail %s\n' "$*" >>"${STUB_LOG:-/dev/null}"
-exit 0
-EOF
-	chmod +x "$STUB_BIN/tail"
 
 	cat >"$STUB_BIN/python3" <<'EOF'
 #!/bin/sh
@@ -197,12 +186,6 @@ case "${1:-}" in
       cat >"$vdir/bin/python" <<'PY'
 #!/bin/sh
 printf 'venv-python %s\n' "$*" >>"${STUB_LOG:-/dev/null}"
-if [ "${1:-}" = "-m" ] && [ "${2:-}" = "app.main" ]; then
-  sleep 300 &
-  child=$!
-  trap 'kill "$child" 2>/dev/null; exit 0' TERM
-  wait "$child"
-fi
 exit 0
 PY
       chmod +x "$vdir/bin/python"
@@ -223,21 +206,21 @@ EOF
 make_stubs
 reset_scenario
 
-# --- Linux systemd user service: env, unit, venv, key handling, status/logs/stop
-H=$(new_home linux-systemd)
+# --- Linux daemon launch: venv, daemon.env, Electron spawn env, no service ---
+H=$(new_home linux-launch)
 run_install "$H" >/dev/null
-setup_daemon "$H" --gpu off --port 4321 --source-lang en --target-lang es --engine pi --whisper-model base
+run_gs "$H" --reconfigure --mode daemon --gpu off --port 4321 --source-lang en --target-lang es --engine pi --whisper-model base </dev/null >/dev/null 2>&1 || fail "reconfigure failed"
+install_electron_stub "$H"
 SECRET="super-secret-token-linux-123"
 mkdir -p "$H/.config/gs-dot"
 printf '%s\n' "$SECRET" >"$H/.config/gs-dot/token"
 chmod 600 "$H/.config/gs-dot/token"
 
-if ! out=$(run_gs "$H" start 2>"$TMP_ROOT/err"); then
-	fail "linux start exited non-zero: $out $(cat "$TMP_ROOT/err")"
+if ! out=$(run_gs "$H" </dev/null 2>"$TMP_ROOT/err"); then
+	fail "bare launcher exited non-zero: $out $(cat "$TMP_ROOT/err")"
 fi
 ENVFILE="$H/.config/gs-transcriptor/daemon.env"
-UNIT="$H/.config/systemd/user/gs-transcriptor.service"
-[ -f "$ENVFILE" ] || fail "start did not write daemon.env"
+[ -f "$ENVFILE" ] || fail "launch did not write daemon.env"
 assert_mode "$ENVFILE" 600 "daemon.env"
 assert_mode "$H/.config/gs-transcriptor" 700 "config dir"
 expected_env=$(cat <<EOC
@@ -251,99 +234,69 @@ EOC
 )
 assert_eq "$(cat "$ENVFILE")" "$expected_env" "daemon.env content"
 pass "daemon.env has exact keys and 0600"
-assert_file_contains "$ENVFILE" "GS_DOT_CONFIG_DIR=$H/.config/gs-dot" "daemon.env GS_DOT_CONFIG_DIR"
-case "$(cat "$ENVFILE")" in *"=$H/.config/gs-transcriptor"*) fail "daemon.env points GS_DOT_CONFIG_DIR at gs-transcriptor" ;; esac
-pass "daemon.env GS_DOT_CONFIG_DIR is the gs-dot daemon data dir"
 
-assert_file_contains "$UNIT" "[Unit]" "systemd unit"
-assert_file_contains "$UNIT" "WorkingDirectory=$H/.local/share/gs-transcriptor/app/backend" "systemd unit"
-assert_file_contains "$UNIT" "EnvironmentFile=$ENVFILE" "systemd unit"
-assert_file_contains "$UNIT" "ExecStart=\"$H/.local/share/gs-transcriptor/venv/bin/python\" -m app.main" "systemd unit"
-assert_file_contains "$UNIT" "Restart=on-failure" "systemd unit"
-assert_file_contains "$UNIT" "WantedBy=default.target" "systemd unit"
-[ -x "$H/.local/share/gs-transcriptor/venv/bin/python" ] || fail "start did not create the venv"
-[ -f "$H/.local/share/gs-transcriptor/venv/.gs-transcriptor-deps" ] || fail "start did not store the requirements hash"
-assert_file_contains "$H/stub.log" "systemctl --user daemon-reload" "systemd start"
-assert_file_contains "$H/stub.log" "systemctl --user enable gs-transcriptor.service" "systemd start"
-assert_file_contains "$H/stub.log" "systemctl --user restart gs-transcriptor.service" "systemd start"
+VENV="$H/.local/share/gs-transcriptor/venv"
+[ -x "$VENV/bin/python" ] || fail "launch did not create the venv"
+[ -f "$VENV/.gs-transcriptor-deps" ] || fail "launch did not store the requirements hash"
 assert_eq "$(count_matches 'pip install -q -r .*backend/requirements.txt$' "$H/stub.log")" "1" "CPU requirements installed"
 assert_eq "$(count_matches 'requirements-gpu.txt' "$H/stub.log")" "0" "GPU requirements not installed when GPU=off"
-pass "systemd unit, venv and CPU requirements"
+assert_file_absent "$H/.config/systemd/user/gs-transcriptor.service" "daemon launch wrote a systemd unit"
+assert_file_absent "$H/Library/LaunchAgents/com.ancientgear.gs-transcriptor.plist" "daemon launch wrote a launchd plist"
+assert_not_contains "$(cat "$H/stub.log")" "systemctl" "daemon launch must not use systemctl"
+assert_not_contains "$(cat "$H/stub.log")" "launchctl" "daemon launch must not use launchctl"
+pass "venv, CPU requirements and stamp created without any service unit"
 
-assert_contains "$out" "$H/.config/gs-dot/token" "non-TTY start output shows the key path"
-assert_not_contains "$out" "$SECRET" "non-TTY start output"
-assert_not_contains "$(cat "$TMP_ROOT/err")" "$SECRET" "non-TTY start stderr"
-assert_key_absent "$ENVFILE" "$SECRET" "daemon.env"
-assert_key_absent "$UNIT" "$SECRET" "unit"
-assert_key_absent "$H/stub.log" "$SECRET" "stub log"
-pass "access key never appears in written files or non-TTY output"
+ELOG="$H/electron.log"
+[ -f "$ELOG" ] || fail "launch did not run Electron"
+assert_line "$ELOG" "cwd=$H/.local/share/gs-transcriptor/app/desktop" "Electron cwd"
+assert_line "$ELOG" "argv=." "Electron argv"
+assert_line "$ELOG" "GS_DOT_PYTHON=$VENV/bin/python" "Electron GS_DOT_PYTHON"
+assert_line "$ELOG" "GS_DOT_PORT=4321" "Electron GS_DOT_PORT"
+assert_line "$ELOG" "GS_DOT_CONFIG_DIR=$H/.config/gs-dot" "Electron GS_DOT_CONFIG_DIR"
+assert_line "$ELOG" "WHISPER_MODEL=base" "Electron WHISPER_MODEL"
+assert_line "$ELOG" "WHISPER_DEVICE=cpu" "Electron WHISPER_DEVICE"
+assert_line "$ELOG" "TRANSLATOR_CMD=pi" "Electron TRANSLATOR_CMD"
+assert_no_line_prefix "$ELOG" "GS_DOT_URL=" "daemon mode must not set GS_DOT_URL"
+assert_no_line_prefix "$ELOG" "GS_DOT_TOKEN_FILE=" "daemon mode must not set GS_DOT_TOKEN_FILE"
+assert_no_line_prefix "$ELOG" "TRANSLATOR=" "daemon mode with engine pi must not set TRANSLATOR"
+pass "Electron runs in the installed desktop dir with the daemon env exported for spawn mode"
 
-# Idempotent start: same venv work, same single unit.
+assert_not_contains "$out" "$SECRET" "launch stdout"
+assert_not_contains "$(cat "$TMP_ROOT/err")" "$SECRET" "launch stderr"
+for f in "$ENVFILE" "$ELOG" "$H/stub.log" "$H/.config/gs-transcriptor/install.env"; do
+	assert_key_absent "$f" "$SECRET" "daemon launch"
+done
+pass "access key never appears in output or written files"
+
+# Idempotent second launch does not reinstall unchanged requirements.
 pip_before=$(count_matches 'pip install -q -r .*backend/requirements.txt$' "$H/stub.log")
-if ! run_gs "$H" start >/dev/null 2>&1; then
-	fail "second linux start exited non-zero"
+if ! run_gs "$H" </dev/null >/dev/null 2>&1; then
+	fail "second launch exited non-zero"
 fi
-assert_eq "$(count_matches 'pip install -q -r .*backend/requirements.txt$' "$H/stub.log")" "$pip_before" "second start must not reinstall unchanged requirements"
-assert_eq "$(count_matches 'systemctl --user restart gs-transcriptor.service$' "$H/stub.log")" "2" "second start restarts the running systemd unit"
-pass "systemd start restarts the running unit without reinstalling"
+assert_eq "$(count_matches 'pip install -q -r .*backend/requirements.txt$' "$H/stub.log")" "$pip_before" "second launch must not reinstall unchanged requirements"
+pass "second launch reuses the venv and daemon.env"
 
-# Changed requirements trigger a venv update.
-stamp_before=$(cat "$H/.local/share/gs-transcriptor/venv/.gs-transcriptor-deps")
+stamp_before=$(cat "$VENV/.gs-transcriptor-deps")
 printf '\n# changed requirement marker\n' >>"$H/.local/share/gs-transcriptor/app/backend/requirements.txt"
-if ! run_gs "$H" start >/dev/null 2>&1; then
-	fail "start after requirements change exited non-zero"
+if ! run_gs "$H" </dev/null >/dev/null 2>&1; then
+	fail "launch after requirements change exited non-zero"
 fi
 assert_eq "$(count_matches 'pip install -q -r .*backend/requirements.txt$' "$H/stub.log")" "$((pip_before + 1))" "changed requirements install again"
-stamp_after=$(cat "$H/.local/share/gs-transcriptor/venv/.gs-transcriptor-deps")
+stamp_after=$(cat "$VENV/.gs-transcriptor-deps")
 [ "$stamp_before" != "$stamp_after" ] || fail "requirements hash was not updated"
 pass "requirements hash updates the venv when the app requirements change"
 
-out=$(run_gs "$H" status)
-assert_contains "$out" "modo: daemon" "status"
-assert_contains "$out" "puerto: 4321" "status"
-assert_contains "$out" "gpu: off (CPU)" "status"
-assert_contains "$out" "servicio: active (systemd usuario)" "status"
-assert_contains "$out" "health: ok (http://127.0.0.1:4321/health)" "status"
-pass "status shows service state, health, mode, port and GPU"
-
-out=$(run_gs "$H" logs)
-assert_file_contains "$H/stub.log" "journalctl --user -u gs-transcriptor.service -f" "logs follows journalctl"
-pass "logs follows journalctl on Linux systemd"
-
-out=$(run_gs "$H" stop)
-assert_contains "$out" "detenido" "stop output"
-assert_file_contains "$H/stub.log" "systemctl --user stop gs-transcriptor.service" "stop"
-[ -f "$UNIT" ] || fail "stop removed the systemd unit"
-[ -f "$ENVFILE" ] || fail "stop removed daemon.env"
-[ -x "$H/.local/share/gs-transcriptor/venv/bin/python" ] || fail "stop removed the venv"
-[ -f "$H/.config/gs-dot/token" ] || fail "stop removed the token"
-pass "stop stops the service and removes nothing"
-
-# daemon_remove hook removes the unit and disables the service (bin/gs-transcriptor must call it).
-HOME="$H" PATH="$STUB_BIN:$PATH" STUB_LOG="$H/stub.log" STUB_OS=Linux STUB_SYSTEMCTL=ok \
-	sh -c '. "$1/lib/gs-transcriptor/common.sh"; . "$1/lib/gs-transcriptor/daemon.sh"; daemon_remove' sh "$H/.local/share/gs-transcriptor/app" >/dev/null 2>&1 || fail "daemon_remove failed"
-assert_file_absent "$UNIT" "daemon_remove"
-assert_file_contains "$H/stub.log" "systemctl --user disable --now gs-transcriptor.service" "daemon_remove disables"
-[ -f "$ENVFILE" ] || fail "daemon_remove removed daemon.env"
-pass "daemon_remove removes the unit and disables the service"
-
-# --- GPU on + ENGINE=none + systemctl unavailable fallback (nohup), idempotent
+# --- GPU=on + ENGINE=none: CUDA wheels and TRANSLATOR=none -------------------
 reset_scenario
-TEST_SYSTEMCTL=fail
 TEST_NVIDIA=ok
-H=$(new_home gpu-nohup)
+H=$(new_home gpu-engine-none)
 run_install "$H" >/dev/null
-setup_daemon "$H" --gpu on --port 4472 --engine none --whisper-model small
-SECRET="super-secret-token-nohup-456"
-mkdir -p "$H/.config/gs-dot"
-printf '%s\n' "$SECRET" >"$H/.config/gs-dot/token"
-chmod 600 "$H/.config/gs-dot/token"
-
-if ! out=$(run_gs "$H" start 2>"$TMP_ROOT/err"); then
-	fail "nohup start exited non-zero: $out $(cat "$TMP_ROOT/err")"
+run_gs "$H" --reconfigure --mode daemon --gpu on --port 4472 --engine none --whisper-model small </dev/null >/dev/null 2>&1 || fail "reconfigure failed"
+install_electron_stub "$H"
+if ! out=$(run_gs "$H" </dev/null 2>"$TMP_ROOT/err"); then
+	fail "GPU=on launch exited non-zero: $out $(cat "$TMP_ROOT/err")"
 fi
 ENVFILE="$H/.config/gs-transcriptor/daemon.env"
-assert_file_absent "$H/.config/systemd/user/gs-transcriptor.service" "nohup fallback must not write a systemd unit"
 expected_env=$(cat <<EOC
 GS_DOT_HOST=127.0.0.1
 GS_DOT_PORT=4472
@@ -353,251 +306,198 @@ TRANSLATOR=none
 GS_DOT_CONFIG_DIR=$H/.config/gs-dot
 EOC
 )
-assert_eq "$(cat "$ENVFILE")" "$expected_env" "daemon.env content with GPU=on and ENGINE=none"
+assert_eq "$(cat "$ENVFILE")" "$expected_env" "daemon.env with GPU=on and ENGINE=none"
 assert_eq "$(count_matches 'pip install -q -r .*backend/requirements-gpu.txt$' "$H/stub.log")" "1" "GPU requirements installed when GPU=on"
-PIDFILE="$H/.local/share/gs-transcriptor/run/daemon.pid"
-[ -f "$PIDFILE" ] || fail "nohup start did not write the pid file"
-pid1=$(cat "$PIDFILE")
-case "$pid1" in
-	''|*[!0-9]*) fail "pid file does not contain a numeric pid: $pid1" ;;
-esac
-kill -0 "$pid1" 2>/dev/null || fail "nohup daemon pid $pid1 is not alive"
-LOGFILE="$H/.local/share/gs-transcriptor/logs/daemon.log"
-[ -f "$LOGFILE" ] || fail "nohup start did not create the log file"
-assert_contains "$out" "$H/.config/gs-dot/token" "nohup non-TTY output shows the key path"
-assert_not_contains "$out" "$SECRET" "nohup non-TTY output"
-assert_key_absent "$ENVFILE" "$SECRET" "daemon.env"
-assert_key_absent "$PIDFILE" "$SECRET" "pid file"
-assert_key_absent "$LOGFILE" "$SECRET" "daemon log"
-assert_key_absent "$H/stub.log" "$SECRET" "stub log"
-pass "GPU=on installs GPU requirements, sets cuda, falls back to nohup, and never leaks the key"
+ELOG="$H/electron.log"
+assert_line "$ELOG" "TRANSLATOR=none" "Electron TRANSLATOR=none"
+assert_no_line_prefix "$ELOG" "TRANSLATOR_CMD=" "ENGINE=none must not set TRANSLATOR_CMD"
+pass "GPU=on installs GPU requirements and exports TRANSLATOR=none"
 
-# second start restarts the running daemon
-if ! run_gs "$H" start >/dev/null 2>&1; then
-	fail "second nohup start exited non-zero"
-fi
-pid2=$(cat "$PIDFILE")
-[ "$pid2" != "$pid1" ] || fail "second start did not restart the nohup pid"
-if kill -0 "$pid1" 2>/dev/null; then fail "second start left the old nohup pid running"; fi
-assert_eq "$(count_matches 'venv-python -m app.main$' "$H/stub.log")" "2" "second start restarts exactly one daemon"
-pass "nohup start stops and restarts the running daemon"
-
-out=$(run_gs "$H" status)
-assert_contains "$out" "modo: daemon" "status"
-assert_contains "$out" "puerto: 4472" "status"
-assert_contains "$out" "gpu: on (CUDA)" "status"
-assert_contains "$out" "servicio: activo (pid $pid2)" "status"
-assert_contains "$out" "health: ok" "status"
-pass "status shows the nohup daemon state"
-
-out=$(run_gs "$H" logs)
-assert_file_contains "$H/stub.log" "tail -n 100 -f $LOGFILE" "logs tails the log file"
-pass "logs tails the log file without systemd"
-
-out=$(run_gs "$H" stop)
-assert_contains "$out" "detenido" "nohup stop output"
-if kill -0 "$pid2" 2>/dev/null; then
-	fail "nohup stop left pid $pid2 running"
-fi
-[ ! -f "$PIDFILE" ] || fail "nohup stop left the pid file"
-[ -f "$ENVFILE" ] || fail "nohup stop removed daemon.env"
-[ -x "$H/.local/share/gs-transcriptor/venv/bin/python" ] || fail "nohup stop removed the venv"
-pass "nohup stop kills the daemon and removes nothing else"
-
-# stale pid file pointing at an unrelated process is dropped, never signaled
-sleep 20 &
-stray=$!
-printf '%s\n' "$stray" >"$PIDFILE"
-run_gs "$H" stop >/dev/null 2>&1
-kill -0 "$stray" 2>/dev/null || fail "stop signaled an unrelated pid from a stale pid file"
-[ ! -f "$PIDFILE" ] || fail "stop kept the stale pid file"
-printf '%s\n' "$stray" >"$PIDFILE"
-run_gs "$H" start >/dev/null 2>&1 || fail "start with a stale pid file failed"
-kill -0 "$stray" 2>/dev/null || fail "start signaled an unrelated pid from a stale pid file"
-[ "$(cat "$PIDFILE")" != "$stray" ] || fail "start trusted the stale pid"
-run_gs "$H" stop >/dev/null 2>&1
-kill "$stray" 2>/dev/null || true
-pass "stale pid file never targets an unrelated process"
-
-# --- Linux GPU auto: working nvidia-smi selects CUDA, failing one selects CPU
+# --- GPU=auto on Linux: working nvidia-smi selects CUDA, failing one CPU -----
 reset_scenario
 TEST_NVIDIA=ok
 H=$(new_home gpu-auto)
 run_install "$H" >/dev/null
-setup_daemon "$H" --gpu auto --port 4475 --engine pi --whisper-model base
-run_gs "$H" start >/dev/null 2>&1 || fail "gpu auto start exited non-zero"
+run_gs "$H" --reconfigure --mode daemon --gpu auto --port 4475 --engine pi --whisper-model base </dev/null >/dev/null 2>&1
+install_electron_stub "$H"
+run_gs "$H" </dev/null >/dev/null 2>&1 || fail "gpu auto start exited non-zero"
 assert_file_contains "$H/.config/gs-transcriptor/daemon.env" "WHISPER_DEVICE=cuda" "auto GPU with working nvidia-smi"
 assert_eq "$(count_matches 'pip install -q -r .*backend/requirements-gpu.txt$' "$H/stub.log")" "1" "auto GPU requirements installed"
-run_gs "$H" stop >/dev/null 2>&1
 pass "GPU=auto on Linux installs GPU requirements when nvidia-smi works"
 
 reset_scenario
 TEST_NVIDIA=fail
 H=$(new_home gpu-auto-fail)
 run_install "$H" >/dev/null
-setup_daemon "$H" --gpu auto --port 4476 --engine pi --whisper-model base
-run_gs "$H" start >/dev/null 2>&1 || fail "gpu auto fail start exited non-zero"
+run_gs "$H" --reconfigure --mode daemon --gpu auto --port 4476 --engine pi --whisper-model base </dev/null >/dev/null 2>&1
+install_electron_stub "$H"
+run_gs "$H" </dev/null >/dev/null 2>&1 || fail "gpu auto fail start exited non-zero"
 assert_file_contains "$H/.config/gs-transcriptor/daemon.env" "WHISPER_DEVICE=cpu" "auto GPU without nvidia-smi"
 assert_eq "$(count_matches 'requirements-gpu.txt' "$H/stub.log")" "0" "no GPU requirements when nvidia-smi fails"
-run_gs "$H" stop >/dev/null 2>&1
 pass "GPU=auto on Linux stays CPU when nvidia-smi fails"
 
-# --- macOS: launchd plist, always CPU and never GPU wheels
+# --- macOS: always CPU even with --gpu on and never GPU wheels ---------------
 reset_scenario
 TEST_OS=Darwin
 TEST_NVIDIA=ok
 H=$(new_home macos)
 run_install "$H" >/dev/null
-setup_daemon "$H" --gpu on --port 4473 --engine pi --whisper-model base
-SECRET="super-secret-token-macos-789"
-mkdir -p "$H/.config/gs-dot"
-printf '%s\n' "$SECRET" >"$H/.config/gs-dot/token"
-chmod 600 "$H/.config/gs-dot/token"
-if ! out=$(run_gs "$H" start 2>"$TMP_ROOT/err"); then
-	fail "macOS start exited non-zero: $out $(cat "$TMP_ROOT/err")"
+run_gs "$H" --reconfigure --mode daemon --gpu on --port 4473 --engine pi --whisper-model base </dev/null >/dev/null 2>&1
+install_electron_stub "$H"
+if ! out=$(run_gs "$H" </dev/null 2>"$TMP_ROOT/err"); then
+	fail "macOS launch exited non-zero: $out $(cat "$TMP_ROOT/err")"
 fi
-PLIST="$H/Library/LaunchAgents/com.ancientgear.gs-transcriptor.plist"
-[ -f "$PLIST" ] || fail "macOS start did not write the launchd plist"
-assert_file_contains "$PLIST" "<string>com.ancientgear.gs-transcriptor</string>" "plist label"
-assert_file_contains "$PLIST" "<string>$H/.local/share/gs-transcriptor/venv/bin/python</string>" "plist program"
-assert_file_contains "$PLIST" "<string>-m</string>" "plist args"
-assert_file_contains "$PLIST" "<string>app.main</string>" "plist args"
-assert_file_contains "$PLIST" "<string>$H/.local/share/gs-transcriptor/app/backend</string>" "plist working directory"
-assert_file_contains "$PLIST" "<key>WHISPER_DEVICE</key>" "plist env"
-assert_file_contains "$PLIST" "<string>$H/.local/share/gs-transcriptor/logs/daemon.log</string>" "plist log path"
-assert_file_contains "$PLIST" "<key>RunAtLoad</key>" "plist RunAtLoad"
 assert_file_contains "$H/.config/gs-transcriptor/daemon.env" "WHISPER_DEVICE=cpu" "macOS daemon.env is CPU even with --gpu on"
-assert_file_absent "$H/.config/systemd/user/gs-transcriptor.service" "macOS must not write a systemd unit"
+assert_contains "$(cat "$TMP_ROOT/err")" "GPU no disponible en Darwin" "macOS GPU notice"
+assert_file_absent "$H/Library/LaunchAgents/com.ancientgear.gs-transcriptor.plist" "macOS launch wrote a launchd plist"
+assert_file_absent "$H/.config/systemd/user/gs-transcriptor.service" "macOS wrote a systemd unit"
 assert_eq "$(count_matches 'requirements-gpu.txt' "$H/stub.log")" "0" "macOS must never install GPU wheels"
-assert_file_contains "$H/stub.log" "launchctl bootout gui/$(id -u)/com.ancientgear.gs-transcriptor" "launchctl bootout"
-assert_file_contains "$H/stub.log" "launchctl bootstrap gui/$(id -u) $PLIST" "launchctl bootstrap"
-assert_contains "$out" "$H/.config/gs-dot/token" "macOS non-TTY output shows the key path"
-assert_not_contains "$out" "$SECRET" "macOS non-TTY output"
-assert_key_absent "$PLIST" "$SECRET" "plist"
-assert_key_absent "$H/.config/gs-transcriptor/daemon.env" "$SECRET" "daemon.env"
-assert_key_absent "$H/stub.log" "$SECRET" "stub log"
-pass "macOS uses a launchd plist, stays on CPU and never installs GPU wheels"
+assert_not_contains "$(cat "$H/stub.log")" "launchctl" "macOS launch must not use launchctl"
+ELOG="$H/electron.log"
+assert_line "$ELOG" "GS_DOT_PYTHON=$H/.local/share/gs-transcriptor/venv/bin/python" "macOS Electron GS_DOT_PYTHON"
+assert_line "$ELOG" "GS_DOT_PORT=4473" "macOS Electron GS_DOT_PORT"
+pass "macOS stays CPU, requires no launchd plist and launches Electron with the host venv"
 
-out=$(run_gs "$H" status)
-assert_contains "$out" "modo: daemon" "macOS status"
-assert_contains "$out" "puerto: 4473" "macOS status"
-assert_contains "$out" "gpu: off (CPU)" "macOS status"
-assert_contains "$out" "servicio: activo (launchd)" "macOS status"
-assert_contains "$out" "health: ok" "macOS status"
-pass "macOS status shows launchd state, health, mode, port and GPU"
-
-out=$(run_gs "$H" stop)
-assert_contains "$out" "detenido" "macOS stop output"
-assert_file_contains "$H/stub.log" "launchctl bootout gui/$(id -u)/com.ancientgear.gs-transcriptor" "launchctl stop"
-[ -f "$PLIST" ] || fail "macOS stop removed the plist"
-[ -f "$H/.config/gs-transcriptor/daemon.env" ] || fail "macOS stop removed daemon.env"
-pass "macOS stop boots out the agent and removes nothing"
-
-# --- Python version requirement
+# --- Python version requirement ----------------------------------------------
 reset_scenario
 TEST_PYTHON_OLD=1
 H=$(new_home python)
 run_install "$H" >/dev/null
-setup_daemon "$H" --gpu off --port 4477 --engine pi --whisper-model base
+run_gs "$H" --reconfigure --mode daemon --gpu off --port 4477 --engine pi --whisper-model base </dev/null >/dev/null 2>&1
+install_electron_stub "$H"
 set +e
-out=$(run_gs "$H" start 2>&1)
+out=$(run_gs "$H" </dev/null 2>&1)
 rc=$?
 set -e
 [ "$rc" -ne 0 ] || fail "old python3 should exit non-zero"
 assert_contains "$out" "Python 3.10" "old python3 Spanish error"
 [ ! -d "$H/.local/share/gs-transcriptor/venv" ] || fail "old python3 should not create a venv"
-pass "old python3 fails with a clear Spanish error"
+[ ! -e "$H/electron.log" ] || fail "old python3 must not run Electron"
+pass "old python3 fails with a clear Spanish error before starting anything"
 
 reset_scenario
+H=$(new_home no-python)
+run_install "$H" >/dev/null
+run_gs "$H" --reconfigure --mode daemon --gpu off --port 4488 --engine pi --whisper-model base </dev/null >/dev/null 2>&1
+install_electron_stub "$H"
 MINBIN="$TMP_ROOT/minbin"
 mkdir -p "$MINBIN"
 ln -s "$(command -v dirname)" "$MINBIN/dirname"
 ln -s "$(command -v readlink)" "$MINBIN/readlink"
 set +e
-out=$(HOME="$H" PATH="$MINBIN" "$H/.local/bin/gs-transcriptor" start 2>&1)
+out=$(HOME="$H" PATH="$MINBIN" "$H/.local/bin/gs-transcriptor" </dev/null 2>&1)
 rc=$?
 set -e
 [ "$rc" -ne 0 ] || fail "missing python3 should exit non-zero"
 assert_contains "$out" "falta python3" "missing python3 Spanish error"
 [ ! -d "$H/.local/share/gs-transcriptor/venv" ] || fail "missing python3 should not create a venv"
-pass "missing python3 fails with a clear Spanish error"
+[ ! -e "$H/electron.log" ] || fail "missing python3 must not run Electron"
+pass "missing python3 fails with a clear Spanish error before starting anything"
 
-# --- preserve: uninstall --purge still works in daemon mode with no service running
+# --- HOME with spaces: daemon.env quoting and exported values ---------------
 reset_scenario
-H=$(new_home uninstall-daemon)
+H="$TMP_ROOT/home with spaces"
+mkdir -p "$H"
 run_install "$H" >/dev/null
-setup_daemon "$H" --gpu off --port 4478 --engine pi --whisper-model base
-mkdir -p "$H/.config/gs-dot"
-printf 'uninstall-secret\n' >"$H/.config/gs-dot/token"
-if ! out=$(run_gs "$H" uninstall --purge 2>&1); then
-	fail "uninstall --purge exited non-zero in daemon mode: $out"
+run_gs "$H" --reconfigure --mode daemon --gpu off --port 4480 --engine pi --whisper-model base </dev/null >/dev/null 2>&1
+install_electron_stub "$H"
+run_gs "$H" </dev/null >/dev/null 2>&1 || fail "launch with space in HOME failed"
+assert_file_contains "$H/.config/gs-transcriptor/daemon.env" "GS_DOT_CONFIG_DIR='$H/.config/gs-dot'" "daemon.env quoted path with spaces"
+ELOG="$H/electron.log"
+assert_line "$ELOG" "cwd=$H/.local/share/gs-transcriptor/app/desktop" "Electron cwd with spaces"
+assert_line "$ELOG" "GS_DOT_PYTHON=$H/.local/share/gs-transcriptor/venv/bin/python" "Electron GS_DOT_PYTHON with spaces"
+assert_line "$ELOG" "GS_DOT_CONFIG_DIR=$H/.config/gs-dot" "Electron GS_DOT_CONFIG_DIR with spaces"
+pass "HOME with spaces survives daemon.env quoting and Electron env export"
+
+# --- uninstall --purge cleans up a leftover v0.2.0 systemd unit -------------
+reset_scenario
+H=$(new_home uninstall-unit)
+run_install "$H" >/dev/null
+run_gs "$H" --reconfigure --mode daemon --gpu off --port 4479 --engine pi --whisper-model base </dev/null >/dev/null 2>&1
+install_electron_stub "$H"
+SECRET="unit-secret-token"
+mkdir -p "$H/.config/gs-dot" "$H/.config/systemd/user"
+printf '%s\n' "$SECRET" >"$H/.config/gs-dot/token"
+printf '[Unit]\nDescription=old v0.2.0\n' >"$H/.config/systemd/user/gs-transcriptor.service"
+run_gs "$H" </dev/null >/dev/null 2>&1 || fail "launch before uninstall failed"
+UNIT="$H/.config/systemd/user/gs-transcriptor.service"
+if ! out=$(run_gs "$H" --uninstall --purge 2>&1); then
+	fail "--uninstall --purge with leftover unit exited non-zero: $out"
 fi
+assert_file_absent "$UNIT" "uninstall --purge left the v0.2.0 systemd unit"
+assert_file_contains "$H/stub.log" "systemctl --user disable --now gs-transcriptor.service" "uninstall disables leftover unit"
+assert_file_contains "$H/stub.log" "systemctl --user daemon-reload" "uninstall reloads systemd after removing unit"
 [ ! -e "$H/.local/share/gs-transcriptor" ] || fail "uninstall --purge left the app/home dir"
 [ ! -e "$H/.config/gs-transcriptor" ] || fail "uninstall --purge left the config dir"
 [ ! -e "$H/.config/gs-dot" ] || fail "uninstall --purge left the daemon data dir"
-assert_contains "$out" "clave de acceso" "uninstall --purge mentions the access key"
+assert_contains "$out" "clave de acceso" "uninstall mentions the access key"
 assert_contains "$out" "desinstalado" "uninstall output"
-pass "uninstall --purge still works in daemon mode without a running service"
+assert_not_contains "$out" "$SECRET" "uninstall output"
+pass "uninstall --purge removes a leftover v0.2.0 systemd unit and everything else"
 
-# uninstall --purge after a started daemon removes venv/logs/run too (T2 verification blocker 1)
-reset_scenario; TEST_SYSTEMCTL=fail
-H=$(new_home uninstall-started)
-run_install "$H" >/dev/null
-setup_daemon "$H" --gpu off --port 4479 --engine pi --whisper-model base
-mkdir -p "$H/.config/gs-dot"
-printf 'started-secret\n' >"$H/.config/gs-dot/token"
-run_gs "$H" start >/dev/null 2>&1 || fail "start before uninstall"
-out=$(run_gs "$H" uninstall --purge 2>&1) || fail "uninstall --purge after start: $out"
-[ ! -e "$H/.local/share/gs-transcriptor" ] || fail "uninstall --purge left daemon artifacts: $(find "$H/.local/share/gs-transcriptor" -maxdepth 2)"
-[ ! -e "$H/.config/gs-transcriptor" ] || fail "uninstall --purge left config"
-[ ! -e "$H/.config/gs-dot" ] || fail "uninstall --purge left the daemon data dir"
-pass "uninstall --purge removes venv, logs and run after a started daemon"
-
-# R3-005/R4-003: uninstall fails and keeps app/service/runtime when stop/disable fails
+# --- uninstall fails cleanly and keeps files when the old unit cannot stop ---
 reset_scenario
-H=$(new_home remove-fail)
+H=$(new_home uninstall-fail)
 run_install "$H" >/dev/null
-setup_daemon "$H" --gpu off --port 4481 --engine pi --whisper-model base
-mkdir -p "$H/.config/gs-dot"
+run_gs "$H" --reconfigure --mode daemon --gpu off --port 4481 --engine pi --whisper-model base </dev/null >/dev/null 2>&1
+install_electron_stub "$H"
+mkdir -p "$H/.config/gs-dot" "$H/.config/systemd/user"
 printf 'fail-secret\n' >"$H/.config/gs-dot/token"
-run_gs "$H" start >/dev/null 2>&1 || fail "start before remove failure"
+printf '[Unit]\nDescription=old v0.2.0\n' >"$H/.config/systemd/user/gs-transcriptor.service"
+run_gs "$H" </dev/null >/dev/null 2>&1 || fail "launch before remove failure failed"
 UNIT="$H/.config/systemd/user/gs-transcriptor.service"
 VENV="$H/.local/share/gs-transcriptor/venv"
-for mode in stop disable manager; do
+for mode in disable manager; do
 	reset_scenario
-	case "$mode" in
-		stop) TEST_SYSTEMCTL_STOP=fail ;;
-		disable) TEST_SYSTEMCTL_DISABLE=fail ;;
-		manager) TEST_SYSTEMCTL=fail ;;
-	esac
-	set +e; out=$(run_gs "$H" uninstall --purge 2>&1); rc=$?; set -e
+	if [ "$mode" = disable ]; then TEST_SYSTEMCTL_DISABLE=fail; else TEST_SYSTEMCTL=fail; fi
+	set +e
+	out=$(run_gs "$H" --uninstall --purge 2>&1)
+	rc=$?
+	set -e
 	[ "$rc" -ne 0 ] || fail "uninstall with $mode failure must exit non-zero: $out"
 	assert_contains "$out" "no pude" "uninstall $mode failure message"
 	[ -f "$UNIT" ] && [ -d "$VENV" ] && [ -d "$H/.local/share/gs-transcriptor/app" ] && [ -d "$H/.config/gs-transcriptor" ] && [ -d "$H/.config/gs-dot" ] || fail "uninstall with $mode failure deleted service, runtime, app or config"
 done
 reset_scenario
-run_gs "$H" uninstall --purge >/dev/null 2>&1 || fail "retry uninstall after failures"
+run_gs "$H" --uninstall --purge >/dev/null 2>&1 || fail "retry uninstall after failures"
 [ ! -e "$H/.local/share/gs-transcriptor" ] && [ ! -e "$H/.config/gs-transcriptor" ] && [ ! -e "$H/.config/gs-dot" ] || fail "retry uninstall left files"
-pass "uninstall keeps service/runtime/app and fails when stop/disable fails, then retry succeeds"
+pass "uninstall keeps service/runtime/app on unit removal failure, then retry succeeds"
 
-# the systemd unit survives a HOME with spaces (T2 verification blocker 2)
+# --- uninstall --purge cleans up a leftover v0.2.0 launchd plist (macOS) -----
 reset_scenario
-H="$TMP_ROOT/home with spaces"; mkdir -p "$H"
+TEST_OS=Darwin
+H=$(new_home uninstall-plist)
 run_install "$H" >/dev/null
-setup_daemon "$H" --gpu off --port 4480 --engine pi --whisper-model base
-run_gs "$H" start >/dev/null 2>&1 || fail "start with space in HOME"
-UNIT="$H/.config/systemd/user/gs-transcriptor.service"
-esc_h=$(printf '%s' "$H" | sed 's/ /\\x20/g')
-assert_file_contains "$UNIT" "WorkingDirectory=$esc_h/.local/share/gs-transcriptor/app/backend" "escaped WorkingDirectory"
-assert_file_contains "$UNIT" "EnvironmentFile=$esc_h/.config/gs-transcriptor/daemon.env" "escaped EnvironmentFile"
-assert_file_contains "$UNIT" "ExecStart=\"$H/.local/share/gs-transcriptor/venv/bin/python\" -m app.main" "quoted ExecStart"
-if command -v systemd-analyze >/dev/null 2>&1; then
-	verify_out=$(systemd-analyze --user verify "$UNIT" 2>&1 || true)
-	case "$verify_out" in
-		*"is not executable"*|*"not absolute"*|*"unknown escape"*) fail "systemd splits a path: $verify_out" ;;
-	esac
+run_gs "$H" --reconfigure --mode daemon --gpu off --port 4482 --engine pi --whisper-model base </dev/null >/dev/null 2>&1
+mkdir -p "$H/Library/LaunchAgents" "$H/.config/gs-dot"
+printf 'plist-secret\n' >"$H/.config/gs-dot/token"
+PLIST="$H/Library/LaunchAgents/com.ancientgear.gs-transcriptor.plist"
+printf '<plist/>\n' >"$PLIST"
+if ! out=$(run_gs "$H" --uninstall --purge 2>&1); then
+	fail "macOS uninstall --purge exited non-zero: $out"
 fi
-run_gs "$H" stop >/dev/null 2>&1 || true
-pass "systemd unit escapes paths with spaces"
+assert_file_absent "$PLIST" "macOS uninstall left the v0.2.0 plist"
+assert_file_contains "$H/stub.log" "launchctl bootout gui/$(id -u)/com.ancientgear.gs-transcriptor" "macOS uninstall boots out the old agent"
+[ ! -e "$H/.local/share/gs-transcriptor" ] || fail "macOS uninstall left the app/home dir"
+[ ! -e "$H/.config/gs-transcriptor" ] || fail "macOS uninstall left the config dir"
+[ ! -e "$H/.config/gs-dot" ] || fail "macOS uninstall left the daemon data dir"
+assert_not_contains "$out" "plist-secret" "macOS uninstall output"
+pass "macOS uninstall --purge removes a leftover v0.2.0 launchd plist"
+
+# --- stale nohup pid file never targets an unrelated process ----------------
+reset_scenario
+H=$(new_home stale-pid)
+run_install "$H" >/dev/null
+run_gs "$H" --reconfigure --mode daemon --gpu off --port 4483 --engine pi --whisper-model base </dev/null >/dev/null 2>&1
+mkdir -p "$H/.local/share/gs-transcriptor/run"
+sleep 20 &
+STRAY_PID=$!
+printf '%s\n' "$STRAY_PID" >"$H/.local/share/gs-transcriptor/run/daemon.pid"
+run_gs "$H" --uninstall --purge >/dev/null 2>&1 || fail "uninstall with stale pid failed"
+kill -0 "$STRAY_PID" 2>/dev/null || fail "uninstall signaled an unrelated pid from a stale pid file"
+kill "$STRAY_PID" 2>/dev/null || true
+STRAY_PID=""
+[ ! -e "$H/.local/share/gs-transcriptor" ] || fail "uninstall --purge left files with stale pid"
+pass "stale pid file never targets an unrelated process during uninstall"
 
 printf 'all tests passed\n'
