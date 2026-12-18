@@ -25,6 +25,13 @@ the browser. Builds on main @ 89095fd.
   `ghcr.io/ancientgear/gs-dot` (CPU and GPU tags) on release; the docker mode pulls it instead of building.
 - **S6** — Platforms (L2: "Linux + macOS"): daemon mode on Linux (CUDA when an NVIDIA GPU works, else CPU) and macOS
   (CPU Whisper); docker mode on both (GPU only on Linux). System audio comes from the browser's tab sharing.
+- **S8** — Rename (L9): the command is `gs-transcriptor` (user: "vamos a cambiar el comando de gs-dot a gs-transcriptor
+  o algun comando que haga relacionado a transcriptor"; decisions "gs-transcriptor (recomendado)", "Solo el comando y lo
+  que se instala (recomendado)", "Corte limpio"). Renamed: the command and its symlink, `~/.local/share/gs-transcriptor`,
+  `~/.config/gs-transcriptor` (install.env, daemon.env, docker bind dir), `gs-transcriptor.service`, the launchd label,
+  the compose project/volume, the installer env vars (`GS_TRANSCRIPTOR_*`), `lib/gs-transcriptor/`. Unchanged: the
+  daemon and its data dir `~/.config/gs-dot` (access key, settings), the desktop app, the image `ghcr.io/ancientgear/gs-dot`,
+  `scripts/gs-dot.sh`. No migration: a v0.1.0 install is removed with `gs-dot uninstall` and reinstalled.
 - **S7** — Preserve: `scripts/gs-dot.sh`, the desktop app, the access key rules (odd/tasks/docker-portable.md S2) and
   all existing tests keep working.
 
@@ -35,6 +42,7 @@ the browser. Builds on main @ 89095fd.
 | T1 | S2, S3, S6, S7 | writer: `install.sh` + `gs-dot` CLI skeleton (config file, setup wizard + flags, status/update/uninstall, mode dispatch), shell tests | 1027487, 0cdfea0 |
 | T2 | S4, S6 | writer after T1: daemon mode (venv/CUDA detection, systemd user unit / launchd agent, start/stop/logs/status, UI URL) | 458233f |
 | T3 | S4, S5, S6 | writer after T1, parallel with T2: docker mode on the GHCR image (compose, GPU profile) + GHCR publish workflow | b360c4b |
+| T5 | S8, S7 | writer: rename the command and everything the installer owns to `gs-transcriptor` (clean cut), tests, README | — |
 | T4 | S1–S7 | inline: README install section, end-to-end check on this machine | ff1b5e6 |
 
 ## Log
@@ -129,3 +137,6 @@ the browser. Builds on main @ 89095fd.
   after uninstall no gs-dot files remain under the scratch root (`share/` and `xdg/` empty; only our `fake-bin`, its log,
   `home/.cache/pip` and `home/.rustup` stay — scratch left on disk because rm is prohibited, parent to remove). Docker
   mode not run live (image not published yet). Commit left to the parent.
+- **L9** (user, verbatim): "vamos a cambiar el comando de gs-dot a gs-transcriptor o algun comando que haga relacionado a
+  transcriptor" — decisions: name "gs-transcriptor (recomendado)"; scope "Solo el comando y lo que se instala
+  (recomendado)"; compatibility "Corte limpio". Context: v0.1.0 (commit 66bd625) was released with `gs-dot`.
