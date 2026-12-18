@@ -25,6 +25,13 @@ odd/tasks/installable.md (v0.2.0, main @ cabf92d).
   with an icon; macOS a launcher in `~/Applications`; `--uninstall` removes them. Launching from the menu does the
   same as the bare command (first run without a terminal must still be able to ask for the configuration — e.g. a
   terminal window or a graphical prompt; decide and document).
+- **S7** — Engine without gentle-shell (L9): "como podemos hacer para instalar gentle-shell dentro de la misma
+  instalación? creo que podemos dar la opción de docker como predeterminada si no se detecta gentle-shell en la maquina
+  host" → decisions "pi local dentro de la app (recomendado)" and "Docker si está, si no daemon con pi local (recom.)":
+  with gentle-shell on the host the engine stays `gentle-shell --` (user's accounts, claude-bridge) and the default mode
+  is daemon; without it the installer installs `pi` (npm `@earendil-works/pi-coding-agent`) and the Cuentas helper deps
+  inside `~/.local/share/gs-transcriptor`, the engine home lives there, and the wizard's default mode is docker when
+  Docker is installed and running, else daemon with the local pi.
 - **S6** — Preserve: access-key rules (odd/tasks/docker-portable.md S2), host mode `scripts/gs-dot.sh`, the daemon
   and Docker backends of odd/tasks/installable.md, and all existing tests.
 
@@ -35,7 +42,8 @@ odd/tasks/installable.md (v0.2.0, main @ cabf92d).
 | T1 | S2, S6 | writer: bare-command flow (config detection, wizard, --reconfigure/--uninstall/--update), backend tied to the app's lifetime (daemon spawned by Electron with the venv; Docker up before / down after), tests | c66a1a4 |
 | T2 | S4, S5 | writer after T1: Electron via npm at install, menu entry + icon (Linux .desktop, macOS ~/Applications), uninstall cleanup, tests | 631388b |
 | T3 | S3 | writer parallel with T1: macOS system-audio capture in the desktop app (research first) | f8b9e9e, 720cd38, 8c5ca33 |
-| T4 | S1–S6 | inline: README, end-to-end on this Linux machine, release | — |
+| T5 | S7, S6 | writer: local pi + Cuentas helper at install, engine/home selection, wizard default mode, tests | — |
+| T4 | S1–S7 | inline: README, end-to-end on this Linux machine, release | — |
 
 ## Log
 
@@ -103,3 +111,7 @@ odd/tasks/installable.md (v0.2.0, main @ cabf92d).
   accepted all six but rejected a regression (the new mkdir lock had no owner/stale recovery) → lineage ESCALATED
   (terminal). Regression fixed afterwards in da36352 with a test (lock records its pid, taken over when the owner is dead),
   outside the review. Suites 31/18/20/10 ok.
+- **L9** (user, verbatim): "como podemos hacer para instalar gentle-shell dentro de la misma instalación? creo que podemos
+  dar la opción de docker como predeterminada si no se detecta gentle-shell en la maquina host" — decisions: engine "pi
+  local dentro de la app (recomendado)"; default mode "Docker si está, si no daemon con pi local (recom.)". Parent: the
+  Cuentas helper needs Node 22+, so the installer requires Node 22.
