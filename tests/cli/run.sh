@@ -149,13 +149,17 @@ pass "invalid setup on fresh home creates nothing"
 # --- mode dispatch (daemon mode itself: tests/cli/daemon.sh) -----------------
 
 run_gs "$H2" setup --mode docker </dev/null >/dev/null 2>&1
+DOCKERLESS="$TMP_ROOT/dockerless-bin"
+mkdir -p "$DOCKERLESS"
+ln -s "$(command -v dirname)" "$DOCKERLESS/dirname"
+ln -s "$(command -v readlink)" "$DOCKERLESS/readlink"
 set +e
-run_gs "$H2" start >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+HOME="$H2" PATH="$DOCKERLESS" "$H2/.local/bin/gs-dot" start >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
 rc=$?
 set -e
-[ "$rc" -eq 2 ] || fail "docker start expected exit 2, got $rc"
-assert_eq "$(cat "$TMP_ROOT/err")" "gs-dot: modo docker todavía no implementado" "docker start message"
-pass "docker start reaches its stub"
+[ "$rc" -ne 0 ] || fail "docker start without docker should fail"
+assert_eq "$(cat "$TMP_ROOT/err")" "gs-dot: error: falta docker (necesitás Docker instalado para el modo docker)" "docker missing message"
+pass "docker mode dispatches (missing docker gives the exact error)"
 
 H4=$(new_home nostatus)
 run_install "$H4" >/dev/null
