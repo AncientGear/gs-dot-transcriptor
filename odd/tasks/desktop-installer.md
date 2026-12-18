@@ -42,7 +42,7 @@ odd/tasks/installable.md (v0.2.0, main @ cabf92d).
 | T1 | S2, S6 | writer: bare-command flow (config detection, wizard, --reconfigure/--uninstall/--update), backend tied to the app's lifetime (daemon spawned by Electron with the venv; Docker up before / down after), tests | c66a1a4 |
 | T2 | S4, S5 | writer after T1: Electron via npm at install, menu entry + icon (Linux .desktop, macOS ~/Applications), uninstall cleanup, tests | 631388b |
 | T3 | S3 | writer parallel with T1: macOS system-audio capture in the desktop app (research first) | f8b9e9e, 720cd38, 8c5ca33 |
-| T5 | S7, S6 | writer: local pi + Cuentas helper at install, engine/home selection, wizard default mode, tests | — |
+| T5 | S7, S6 | writer: local pi + Cuentas helper at install, engine/home selection, wizard default mode, tests | 2894c1e |
 | T4 | S1–S7 | inline: README, end-to-end on this Linux machine, release | — |
 
 ## Log
@@ -115,3 +115,23 @@ odd/tasks/installable.md (v0.2.0, main @ cabf92d).
   dar la opción de docker como predeterminada si no se detecta gentle-shell en la maquina host" — decisions: engine "pi
   local dentro de la app (recomendado)"; default mode "Docker si está, si no daemon con pi local (recom.)". Parent: the
   Cuentas helper needs Node 22+, so the installer requires Node 22.
+
+- **L10** (T5, pending parent commit): built local Pi engine install + defaults (S7, S6). `electron.sh` requires
+  Node >= 22 with the exact Spanish errors updated (the Cuentas helper needs it; `desktop_node_major < 22`).
+  `lib/gs-transcriptor/engine.sh`: when `gentle-shell` is not on PATH, `install.sh` and `--update` run
+  `npm install --prefix <.engine-npm.$$> --no-audit --no-fund @earendil-works/pi-coding-agent@1.8.0` (exact version
+  gentle-shell 5.1.0 wraps in the Dockerfile, also pinned by `auth-helper/package.json`/`src/sdk.js`), staged
+  `.engine-npm.$$` and swapping `engine/node_modules` only on success (failed npm keeps the previous engine and logs
+  to `logs/engine-npm-install.log`, quiet); `GS_TRANSCRIPTOR_SKIP_NPM=1` and a host `gentle-shell` skip it. The
+  Cuentas helper reuses that installed SDK via `GS_DOT_PI_SDK` (as in Docker) instead of a second npm install.
+  Engine selection: `gentle-shell --` on PATH unchanged; else the local `$GS_TRANSCRIPTOR_HOME/engine/node_modules/.bin/pi`;
+  else `none` (still selectable). Local-engine daemon env adds `TRANSLATOR_CMD=<local pi>`,
+  `GS_DOT_ENGINE_HOME=$GS_TRANSCRIPTOR_HOME/engine/home` (created 0700) and `GS_DOT_PI_SDK=<engine SDK>`;
+  with gentle-shell the daemon env is unchanged and the user's own home is used. Wizard/default mode:
+  gentle-shell on PATH → `daemon`; else `docker info` succeeds → `docker`; else `daemon`; `--mode` still overrides,
+  and the interactive wizard prints one line explaining the chosen default. `--uninstall` removes the installed
+  engine (`node_modules`, etc.) but keeps `engine/home` (accounts) and names `--purge`; `--purge` removes
+  `engine/home` too and says accounts lived there. Tests RED first (Node 22 exact error failed, local pi default
+  failed), then GREEN with dash: run 42 ok, daemon 20 ok, docker 20 ok, installable-regression 10 ok; `dash -n` and
+  `sh -n` clean. No live GUI/daemon/containers and no network npm in tests. Decision: use hardcoded 1.8.0 constant in
+  `engine.sh` (matches the helper's pinned SDK; tests can install without `auth-helper/package.json` in staged source).
