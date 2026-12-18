@@ -22,8 +22,8 @@ Un solo comando, sin root y sin clonar el repo:
 curl -fsSL https://raw.githubusercontent.com/AncientGear/gs-dot-transcriptor/main/install.sh | sh
 ```
 
-Instala la app en `~/.local/share/gs-dot/app`, deja el comando `gs-dot` en `~/.local/bin` (avisa si ese
-directorio no está en `PATH`) y termina pidiendo `gs-dot setup`. Para correr desde el código fuente, con la app de
+Instala la app en `~/.local/share/gs-transcriptor/app`, deja el comando `gs-transcriptor` en `~/.local/bin` (avisa si ese
+directorio no está en `PATH`) y termina pidiendo `gs-transcriptor setup`. Para correr desde el código fuente, con la app de
 escritorio incluida, seguí [Uso rápido](#uso-rápido).
 
 ### Requisitos
@@ -33,11 +33,11 @@ escritorio incluida, seguí [Uso rápido](#uso-rápido).
 | **daemon** | `python3` 3.10 o superior y `curl`. Linux: systemd de usuario (`systemctl --user`) o, si no está disponible, un daemon `nohup`. macOS: `launchctl` (agente launchd). CUDA sólo en Linux con una NVIDIA que funcione (`nvidia-smi -L`): `--gpu auto` la detecta, `--gpu on` la fuerza (en macOS avisa y usa CPU); si no, Whisper corre en CPU. El motor que traduce se elige con `--engine` (si no, detecta `gentle-shell --`, `pi` o `none`) |
 | **docker** | Docker con Compose v2 (`docker compose`) y el daemon de Docker corriendo. GPU sólo en Linux, con `nvidia-container-toolkit` instalado y un runtime `nvidia` visible en `docker info`. La imagen se descarga de `ghcr.io/ancientgear/gs-dot` (no se compila) |
 
-### Configurar (`gs-dot setup`)
+### Configurar (`gs-transcriptor setup`)
 
 Sin flags y con terminal, abre un asistente que pregunta modo, GPU, puerto, idiomas, motor y modelo de Whisper. Cada
-opción se puede pasar como flag (no interactivo) y queda guardada en `install.env`; después `gs-dot start` no necesita
-argumentos. `gs-dot config` imprime lo guardado (nunca la clave).
+opción se puede pasar como flag (no interactivo) y queda guardada en `install.env`; después `gs-transcriptor start` no necesita
+argumentos. `gs-transcriptor config` imprime lo guardado (nunca la clave).
 
 | Flag | Valores | Por defecto |
 | :-- | :-- | :-- |
@@ -53,55 +53,55 @@ argumentos. `gs-dot config` imprime lo guardado (nunca la clave).
 
 | Comando | Qué hace |
 | :-- | :-- |
-| `gs-dot start` | Arranca según el modo guardado (servicio systemd/launchd o daemon `nohup`; contenedor en Docker), espera a `/health` y muestra cómo abrir la UI |
-| `gs-dot status` | Muestra modo, puerto, GPU, estado del servicio/contenedor y `/health` |
-| `gs-dot logs` | Sigue los logs (`journalctl --user -u gs-dot.service` o `daemon.log`; `docker compose logs` en Docker) |
-| `gs-dot stop` | Detiene; conserva configuración, venv, clave y unidad/compose |
-| `gs-dot update` | Actualiza (`git pull --ff-only`, re-instala desde el checkout local o vuelve a bajar `install.sh`) y pide `gs-dot start` |
-| `gs-dot uninstall` | Detiene y quita app, enlace, venv, logs, run y unidad/compose; pregunta antes de borrar la configuración si hay terminal |
-| `gs-dot uninstall --purge` | Igual, y además borra `${XDG_CONFIG_HOME:-~/.config}/gs-dot`, incluida la clave de acceso, sin preguntar |
+| `gs-transcriptor start` | Arranca según el modo guardado (servicio systemd/launchd o daemon `nohup`; contenedor en Docker), espera a `/health` y muestra cómo abrir la UI |
+| `gs-transcriptor status` | Muestra modo, puerto, GPU, estado del servicio/contenedor y `/health` |
+| `gs-transcriptor logs` | Sigue los logs (`journalctl --user -u gs-transcriptor.service` o `daemon.log`; `docker compose logs` en Docker) |
+| `gs-transcriptor stop` | Detiene; conserva configuración, venv, clave y unidad/compose |
+| `gs-transcriptor update` | Actualiza (`git pull --ff-only`, re-instala desde el checkout local o vuelve a bajar `install.sh`) y pide `gs-transcriptor start` |
+| `gs-transcriptor uninstall` | Detiene y quita app, enlace, venv, logs, run y unidad/compose; pregunta antes de borrar la configuración si hay terminal |
+| `gs-transcriptor uninstall --purge` | Igual, y además borra `${XDG_CONFIG_HOME:-~/.config}/gs-transcriptor` y, en modo daemon, `${XDG_CONFIG_HOME:-~/.config}/gs-dot`, incluida la clave de acceso, sin preguntar |
 
 ### Abrir la UI
 
-Después de `gs-dot start`, si la salida es una terminal se imprime `http://127.0.0.1:<puerto>/#token=<clave>`; en un pipe,
+Después de `gs-transcriptor start`, si la salida es una terminal se imprime `http://127.0.0.1:<puerto>/#token=<clave>`; en un pipe,
 un log o cualquier salida no interactiva se imprime sólo la URL base y la ruta del archivo de clave. La clave está en
-`${XDG_CONFIG_HOME:-~/.config}/gs-dot/token` en modo daemon y en `.../gs-dot/docker/token` en modo Docker (archivo
+`${XDG_CONFIG_HOME:-~/.config}/gs-dot/token` en modo daemon y en `${XDG_CONFIG_HOME:-~/.config}/gs-transcriptor/docker/token` en modo Docker (archivo
 `0600`). La UI se usa desde el navegador.
 
 ### Dónde queda todo
 
 | Qué | Dónde |
 | :-- | :-- |
-| App | `$GS_DOT_HOME/app` (por defecto `~/.local/share/gs-dot/app`) |
-| Comando | `$GS_DOT_BIN_DIR/gs-dot` (por defecto `~/.local/bin/gs-dot`) |
-| Venv del daemon | `$GS_DOT_HOME/venv` |
-| Logs y pid sin systemd | `$GS_DOT_HOME/logs/daemon.log`, `$GS_DOT_HOME/run/daemon.pid` |
-| Servicio | `~/.config/systemd/user/gs-dot.service` (Linux) o `~/Library/LaunchAgents/com.ancientgear.gs-dot.plist` (macOS) |
-| Config y clave | `${XDG_CONFIG_HOME:-~/.config}/gs-dot`: `install.env`, `daemon.env`, `token`, `settings.json`; en Docker la config/clave vive en `gs-dot/docker` |
-| Compose (Docker) | `$GS_DOT_HOME/docker/compose.yaml`; volumen `gs-dot-home` |
+| App | `$GS_TRANSCRIPTOR_HOME/app` (por defecto `~/.local/share/gs-transcriptor/app`) |
+| Comando | `$GS_TRANSCRIPTOR_BIN_DIR/gs-transcriptor` (por defecto `~/.local/bin/gs-transcriptor`) |
+| Venv del daemon | `$GS_TRANSCRIPTOR_HOME/venv` |
+| Logs y pid sin systemd | `$GS_TRANSCRIPTOR_HOME/logs/daemon.log`, `$GS_TRANSCRIPTOR_HOME/run/daemon.pid` |
+| Servicio | `~/.config/systemd/user/gs-transcriptor.service` (Linux) o `~/Library/LaunchAgents/com.ancientgear.gs-transcriptor.plist` (macOS) |
+| Config y clave | `${XDG_CONFIG_HOME:-~/.config}/gs-transcriptor`: `install.env`, `daemon.env`; en Docker la config/clave vive en `gs-transcriptor/docker`. El daemon conserva `${XDG_CONFIG_HOME:-~/.config}/gs-dot`: `token`, `settings.json` |
+| Compose (Docker) | `$GS_TRANSCRIPTOR_HOME/docker/compose.yaml`; volumen `gs-transcriptor-home` |
 
 ### Variables de entorno de la instalación
 
 | Variable | Por defecto | Qué hace |
 | :-- | :-- | :-- |
-| `GS_DOT_HOME` | `~/.local/share/gs-dot` | Raíz de la instalación (app, venv, logs, run, compose) |
-| `GS_DOT_BIN_DIR` | `~/.local/bin` | Dónde queda el enlace `gs-dot` |
-| `GS_DOT_REPO` | `https://github.com/AncientGear/gs-dot-transcriptor` | Repo que clona o descarga el instalador |
-| `GS_DOT_REF` | `main` | Rama, tag o ref a descargar |
-| `GS_DOT_SOURCE` | — | Directorio local a copiar en vez de descargar (instalar desde un checkout) |
-| `GS_DOT_IMAGE` | `latest` | Tag de `ghcr.io/ancientgear/gs-dot` en modo Docker; con GPU usa `<tag>-gpu` |
+| `GS_TRANSCRIPTOR_HOME` | `~/.local/share/gs-transcriptor` | Raíz de la instalación (app, venv, logs, run, compose) |
+| `GS_TRANSCRIPTOR_BIN_DIR` | `~/.local/bin` | Dónde queda el enlace `gs-transcriptor` |
+| `GS_TRANSCRIPTOR_REPO` | `https://github.com/AncientGear/gs-dot-transcriptor` | Repo que clona o descarga el instalador |
+| `GS_TRANSCRIPTOR_REF` | `main` | Rama, tag o ref a descargar |
+| `GS_TRANSCRIPTOR_SOURCE` | — | Directorio local a copiar en vez de descargar (instalar desde un checkout) |
+| `GS_TRANSCRIPTOR_IMAGE` | `latest` | Tag de `ghcr.io/ancientgear/gs-dot` en modo Docker; con GPU usa `<tag>-gpu` |
 
-La espera de `/health` (120 s en daemon, 180 s en Docker) se ajusta con `GS_DOT_HEALTH_TIMEOUT`. Las variables del
+La espera de `/health` (120 s en daemon, 180 s en Docker) se ajusta con `GS_TRANSCRIPTOR_HEALTH_TIMEOUT`. Las variables del
 daemon (`GS_DOT_CONFIG_DIR`, `GS_DOT_ALLOWED_ORIGINS`, etc.) están en [Configuración](#configuración).
 
 ### Límites conocidos de la instalación
 
-- **Sin app de escritorio:** `gs-dot` no instala Electron; se usa desde el navegador. El audio del sistema se captura
+- **Sin app de escritorio:** `gs-transcriptor` no instala Electron; se usa desde el navegador. El audio del sistema se captura
   compartiendo una pestaña con «Compartir audio» (el contenedor Docker no ve PipeWire).
 - **Idiomas guardados pero todavía no aplicados:** `--source-lang`/`--target-lang` quedan en `install.env` y
-  `gs-dot config`, pero ni el daemon ni Docker los leen aún: la UI manda el par elegido en cada sesión y el daemon
+  `gs-transcriptor config`, pero ni el daemon ni Docker los leen aún: la UI manda el par elegido en cada sesión y el daemon
   arranca con `source=auto`, `target=es` por defecto.
-- **La imagen Docker se publica con un release:** `gs-dot start` en modo Docker hace `docker compose pull` de
+- **La imagen Docker se publica con un release:** `gs-transcriptor start` en modo Docker hace `docker compose pull` de
   `ghcr.io/ancientgear/gs-dot`; la publica `.github/workflows/docker-publish.yml` al publicar un GitHub Release (tags
   `<versión>`, `latest`, `<versión>-gpu`, `latest-gpu`; también se dispara a mano con `workflow_dispatch`). Antes de
   eso el pull falla, y el paquete de GHCR tiene que hacerse público para que `pull` funcione sin login.

@@ -1,30 +1,30 @@
 #!/bin/sh
-# One-line installer for gs-dot (S2).
+# One-line installer for gs-transcriptor (S2, S8).
 #
 #   curl -fsSL https://raw.githubusercontent.com/AncientGear/gs-dot-transcriptor/main/install.sh | sh
 #
-# Installs the app under ${GS_DOT_HOME:-$HOME/.local/share/gs-dot}/app and links
-# bin/gs-dot into ${GS_DOT_BIN_DIR:-$HOME/.local/bin}. Never needs root. Re-running
-# it updates the install in place.
+# Installs the app under ${GS_TRANSCRIPTOR_HOME:-$HOME/.local/share/gs-transcriptor}/app
+# and links bin/gs-transcriptor into ${GS_TRANSCRIPTOR_BIN_DIR:-$HOME/.local/bin}.
+# Never needs root. Re-running it updates the install in place.
 #
 # Overrides (also used by the tests):
-#   GS_DOT_SOURCE   local directory to copy instead of downloading
-#   GS_DOT_REPO     git repository URL (default GitHub repo)
-#   GS_DOT_REF      branch, tag or ref to download (default main)
-#   GS_DOT_HOME     install root (default ~/.local/share/gs-dot)
-#   GS_DOT_BIN_DIR  where to put the gs-dot link (default ~/.local/bin)
+#   GS_TRANSCRIPTOR_SOURCE   local directory to copy instead of downloading
+#   GS_TRANSCRIPTOR_REPO     git repository URL (default GitHub repo)
+#   GS_TRANSCRIPTOR_REF      branch, tag or ref to download (default main)
+#   GS_TRANSCRIPTOR_HOME     install root (default ~/.local/share/gs-transcriptor)
+#   GS_TRANSCRIPTOR_BIN_DIR  where to put the gs-transcriptor link (default ~/.local/bin)
 set -eu
 
-REPO_URL="${GS_DOT_REPO:-https://github.com/AncientGear/gs-dot-transcriptor}"
-REF="${GS_DOT_REF:-main}"
-GS_HOME="${GS_DOT_HOME:-$HOME/.local/share/gs-dot}"
+REPO_URL="${GS_TRANSCRIPTOR_REPO:-https://github.com/AncientGear/gs-dot-transcriptor}"
+REF="${GS_TRANSCRIPTOR_REF:-main}"
+GS_HOME="${GS_TRANSCRIPTOR_HOME:-$HOME/.local/share/gs-transcriptor}"
 APP_DIR="$GS_HOME/app"
-BIN_DIR="${GS_DOT_BIN_DIR:-$HOME/.local/bin}"
-SOURCE="${GS_DOT_SOURCE:-}"
+BIN_DIR="${GS_TRANSCRIPTOR_BIN_DIR:-$HOME/.local/bin}"
+SOURCE="${GS_TRANSCRIPTOR_SOURCE:-}"
 
-info() { printf 'gs-dot: %s\n' "$*"; }
+info() { printf 'gs-transcriptor: %s\n' "$*"; }
 err() {
-	printf 'gs-dot: error: %s\n' "$*" >&2
+	printf 'gs-transcriptor: error: %s\n' "$*" >&2
 	exit 1
 }
 
@@ -38,7 +38,7 @@ trap cleanup 0 1 2 15
 mkdir -p "$TMP_APP" || err "no pude crear $TMP_APP"
 
 if [ -n "$SOURCE" ]; then
-	[ -d "$SOURCE" ] || err "GS_DOT_SOURCE no es un directorio: $SOURCE"
+	[ -d "$SOURCE" ] || err "GS_TRANSCRIPTOR_SOURCE no es un directorio: $SOURCE"
 	info "copiando desde $SOURCE"
 	if ! (cd "$SOURCE" && tar \
 		--exclude='./.git' \
@@ -50,7 +50,7 @@ if [ -n "$SOURCE" ]; then
 		-cf - .) | (cd "$TMP_APP" && tar -xf -); then
 		err "no pude copiar $SOURCE"
 	fi
-	printf '%s\n' "$SOURCE" >"$TMP_APP/.gs-dot-source"
+	printf '%s\n' "$SOURCE" >"$TMP_APP/.gs-transcriptor-source"
 else
 	if command -v git >/dev/null 2>&1; then
 		info "descargando con git ($REPO_URL, ref $REF)"
@@ -68,7 +68,7 @@ else
 	fi
 fi
 
-[ -f "$TMP_APP/bin/gs-dot" ] || err "la descarga no contiene bin/gs-dot"
+[ -f "$TMP_APP/bin/gs-transcriptor" ] || err "la descarga no contiene bin/gs-transcriptor"
 
 # Swap the new copy in place, keeping the previous one until the move works.
 if [ -e "$APP_DIR" ] || [ -L "$APP_DIR" ]; then
@@ -82,22 +82,22 @@ if [ -e "$APP_DIR" ] || [ -L "$APP_DIR" ]; then
 else
 	mv "$TMP_APP" "$APP_DIR" || err "no pude instalar en $APP_DIR"
 fi
-chmod +x "$APP_DIR/bin/gs-dot" 2>/dev/null || true
+chmod +x "$APP_DIR/bin/gs-transcriptor" 2>/dev/null || true
 
 mkdir -p "$BIN_DIR" || err "no pude crear $BIN_DIR"
-if [ -e "$BIN_DIR/gs-dot" ] && [ ! -L "$BIN_DIR/gs-dot" ]; then
+if [ -e "$BIN_DIR/gs-transcriptor" ] && [ ! -L "$BIN_DIR/gs-transcriptor" ]; then
 	# Never overwrite a command the user put there themselves.
-	err "ya existe $BIN_DIR/gs-dot y no es un enlace del instalador; movelo o borralo y volvé a correr el instalador"
+	err "ya existe $BIN_DIR/gs-transcriptor y no es un enlace del instalador; movelo o borralo y volvé a correr el instalador"
 fi
-ln -sf "$APP_DIR/bin/gs-dot" "$BIN_DIR/gs-dot" || err "no pude crear el enlace $BIN_DIR/gs-dot"
+ln -sf "$APP_DIR/bin/gs-transcriptor" "$BIN_DIR/gs-transcriptor" || err "no pude crear el enlace $BIN_DIR/gs-transcriptor"
 
 case ":${PATH:-}:" in
 	*":$BIN_DIR:"*) ;;
 	*)
-		printf 'gs-dot: aviso: %s no está en PATH; agregalo para usar "gs-dot" desde cualquier lado\n' "$BIN_DIR" >&2
+		printf 'gs-transcriptor: aviso: %s no está en PATH; agregalo para usar "gs-transcriptor" desde cualquier lado\n' "$BIN_DIR" >&2
 		;;
 esac
 
 info "instalado en $APP_DIR"
-info "enlace: $BIN_DIR/gs-dot"
-printf '\nSiguiente paso:\n  gs-dot setup\n'
+info "enlace: $BIN_DIR/gs-transcriptor"
+printf '\nSiguiente paso:\n  gs-transcriptor setup\n'

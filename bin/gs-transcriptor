@@ -1,5 +1,5 @@
 #!/bin/sh
-# gs-dot command line (S2, S3). POSIX sh: works on Linux and macOS.
+# gs-transcriptor command line (S2, S3). POSIX sh: works on Linux and macOS.
 set -eu
 
 SELF=$0
@@ -13,7 +13,7 @@ gs_links=0
 while [ -L "$SELF" ]; do
 	gs_links=$((gs_links + 1))
 	if [ "$gs_links" -gt 40 ]; then
-		printf 'gs-dot: error: demasiados enlaces simbólicos para %s\n' "$SELF" >&2
+		printf 'gs-transcriptor: error: demasiados enlaces simbólicos para %s\n' "$SELF" >&2
 		exit 1
 	fi
 	gs_link=$(readlink "$SELF") || break
@@ -26,26 +26,26 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd)
 ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 
 for gs_lib in common daemon docker; do
-	if [ ! -r "$ROOT/lib/gs-dot/$gs_lib.sh" ]; then
-		printf 'gs-dot: error: falta %s\n' "$ROOT/lib/gs-dot/$gs_lib.sh" >&2
+	if [ ! -r "$ROOT/lib/gs-transcriptor/$gs_lib.sh" ]; then
+		printf 'gs-transcriptor: error: falta %s\n' "$ROOT/lib/gs-transcriptor/$gs_lib.sh" >&2
 		exit 1
 	fi
 	# shellcheck disable=SC1090
-	. "$ROOT/lib/gs-dot/$gs_lib.sh"
+	. "$ROOT/lib/gs-transcriptor/$gs_lib.sh"
 done
 
 usage() {
 	cat <<'USAGE'
-uso: gs-dot <comando> [opciones]
+uso: gs-transcriptor <comando> [opciones]
 
 Comandos:
-  gs-dot setup      # asistente: modo, GPU, puerto, idiomas, motor
-  gs-dot start      # arranca según el modo elegido
-  gs-dot status | logs | stop
-  gs-dot update     # actualiza y pide reiniciar con gs-dot start
-  gs-dot uninstall  # desinstala (--purge borra también la configuración y la clave)
-  gs-dot config     # imprime la configuración guardada (sin secretos)
-  gs-dot help | --version
+  gs-transcriptor setup      # asistente: modo, GPU, puerto, idiomas, motor
+  gs-transcriptor start      # arranca según el modo elegido
+  gs-transcriptor status | logs | stop
+  gs-transcriptor update     # actualiza y pide reiniciar con gs-transcriptor start
+  gs-transcriptor uninstall  # desinstala (--purge borra también la configuración y la clave)
+  gs-transcriptor config     # imprime la configuración guardada (sin secretos)
+  gs-transcriptor help | --version
 
 Opciones de setup (si no hay flags y hay terminal, abre el asistente):
   --mode daemon|docker
@@ -59,7 +59,7 @@ USAGE
 }
 
 err_usage() {
-	printf 'gs-dot: error: %s\n' "$*" >&2
+	printf 'gs-transcriptor: error: %s\n' "$*" >&2
 	exit 2
 }
 
@@ -199,7 +199,7 @@ cmd_setup() {
 		ask_value "Modo (daemon/docker)" "daemon"
 		gs_mode=$gs_ask_reply
 		while ! is_mode "$gs_mode"; do
-			printf "gs-dot: error: modo inválido '%s' (usá daemon o docker)\n" "$gs_mode" >&2
+			printf "gs-transcriptor: error: modo inválido '%s' (usá daemon o docker)\n" "$gs_mode" >&2
 			ask_value "Modo (daemon/docker)" "daemon"
 			gs_mode=$gs_ask_reply
 		done
@@ -207,7 +207,7 @@ cmd_setup() {
 		ask_value "GPU (auto/on/off)" "auto"
 		gs_gpu=$gs_ask_reply
 		while ! is_gpu "$gs_gpu"; do
-			printf "gs-dot: error: opción de GPU inválida '%s' (usá auto, on u off)\n" "$gs_gpu" >&2
+			printf "gs-transcriptor: error: opción de GPU inválida '%s' (usá auto, on u off)\n" "$gs_gpu" >&2
 			ask_value "GPU (auto/on/off)" "auto"
 			gs_gpu=$gs_ask_reply
 		done
@@ -215,7 +215,7 @@ cmd_setup() {
 		ask_value "Puerto" "4318"
 		gs_port=$gs_ask_reply
 		while ! is_port "$gs_port"; do
-			printf "gs-dot: error: puerto inválido '%s' (tiene que ser un número entre 1 y 65535)\n" "$gs_port" >&2
+			printf "gs-transcriptor: error: puerto inválido '%s' (tiene que ser un número entre 1 y 65535)\n" "$gs_port" >&2
 			ask_value "Puerto" "4318"
 			gs_port=$gs_ask_reply
 		done
@@ -223,7 +223,7 @@ cmd_setup() {
 		ask_value "Idioma de origen (auto/en/es)" "auto"
 		gs_src=$gs_ask_reply
 		while ! is_source_lang "$gs_src"; do
-			printf "gs-dot: error: idioma de origen inválido '%s' (usá auto, en o es)\n" "$gs_src" >&2
+			printf "gs-transcriptor: error: idioma de origen inválido '%s' (usá auto, en o es)\n" "$gs_src" >&2
 			ask_value "Idioma de origen (auto/en/es)" "auto"
 			gs_src=$gs_ask_reply
 		done
@@ -231,23 +231,23 @@ cmd_setup() {
 		ask_value "Idioma de destino (en/es)" "es"
 		gs_dst=$gs_ask_reply
 		while ! is_target_lang "$gs_dst"; do
-			printf "gs-dot: error: idioma de destino inválido '%s' (usá en o es)\n" "$gs_dst" >&2
+			printf "gs-transcriptor: error: idioma de destino inválido '%s' (usá en o es)\n" "$gs_dst" >&2
 			ask_value "Idioma de destino (en/es)" "es"
 			gs_dst=$gs_ask_reply
 		done
 
-		gs_engine=$(gs_dot_detect_engine)
+		gs_engine=$(gs_transcriptor_detect_engine)
 		if [ "$gs_mode" = "daemon" ]; then
 			ask_value "Motor (TRANSLATOR_CMD)" "$gs_engine"
 			gs_engine=$gs_ask_reply
 			while ! is_engine "$gs_engine"; do
-				printf "gs-dot: error: motor inválido '%s' (no puede estar vacío)\n" "$gs_engine" >&2
-				ask_value "Motor (TRANSLATOR_CMD)" "$(gs_dot_detect_engine)"
+				printf "gs-transcriptor: error: motor inválido '%s' (no puede estar vacío)\n" "$gs_engine" >&2
+				ask_value "Motor (TRANSLATOR_CMD)" "$(gs_transcriptor_detect_engine)"
 				gs_engine=$gs_ask_reply
 			done
 		fi
 
-		if gs_dot_gpu_enabled "$gs_gpu"; then
+		if gs_transcriptor_gpu_enabled "$gs_gpu"; then
 			gs_whisper_default=small
 		else
 			gs_whisper_default=base
@@ -255,7 +255,7 @@ cmd_setup() {
 		ask_value "Modelo Whisper (tiny/base/small/medium)" "$gs_whisper_default"
 		gs_whisper=$gs_ask_reply
 		while ! is_whisper_model "$gs_whisper"; do
-			printf "gs-dot: error: modelo Whisper inválido '%s' (usá tiny, base, small o medium)\n" "$gs_whisper" >&2
+			printf "gs-transcriptor: error: modelo Whisper inválido '%s' (usá tiny, base, small o medium)\n" "$gs_whisper" >&2
 			ask_value "Modelo Whisper (tiny/base/small/medium)" "$gs_whisper_default"
 			gs_whisper=$gs_ask_reply
 		done
@@ -266,7 +266,7 @@ cmd_setup() {
 		[ "$gs_src_set" -eq 1 ] || gs_src=auto
 		[ "$gs_dst_set" -eq 1 ] || gs_dst=es
 		if [ "$gs_engine_set" -eq 0 ]; then
-			gs_engine=$(gs_dot_detect_engine)
+			gs_engine=$(gs_transcriptor_detect_engine)
 		fi
 	fi
 
@@ -280,7 +280,7 @@ cmd_setup() {
 	if [ "$gs_whisper_set" -eq 0 ] && [ "$gs_any_flag" -eq 0 ] && [ -t 0 ]; then
 		: # already asked in the wizard
 	elif [ "$gs_whisper_set" -eq 0 ]; then
-		if gs_dot_gpu_enabled "$gs_gpu"; then
+		if gs_transcriptor_gpu_enabled "$gs_gpu"; then
 			gs_whisper=small
 		else
 			gs_whisper=base
@@ -297,20 +297,20 @@ cmd_setup() {
 	WHISPER_MODEL=$gs_whisper
 
 	if ! save_config; then
-		printf 'gs-dot: error: no pude guardar la configuración en %s\n' "$GS_DOT_INSTALL_ENV" >&2
+		printf 'gs-transcriptor: error: no pude guardar la configuración en %s\n' "$GS_TRANSCRIPTOR_INSTALL_ENV" >&2
 		exit 1
 	fi
-	printf 'gs-dot: configuración guardada en %s\n' "$GS_DOT_INSTALL_ENV"
-	printf 'gs-dot: siguiente paso: gs-dot start\n'
+	printf 'gs-transcriptor: configuración guardada en %s\n' "$GS_TRANSCRIPTOR_INSTALL_ENV"
+	printf 'gs-transcriptor: siguiente paso: gs-transcriptor start\n'
 }
 
 require_config() {
-	if [ ! -f "$GS_DOT_INSTALL_ENV" ]; then
-		printf 'gs-dot: todavía no está configurado; corré gs-dot setup\n' >&2
+	if [ ! -f "$GS_TRANSCRIPTOR_INSTALL_ENV" ]; then
+		printf 'gs-transcriptor: todavía no está configurado; corré gs-transcriptor setup\n' >&2
 		exit 1
 	fi
 	if ! load_config; then
-		printf 'gs-dot: no pude leer %s; corré gs-dot setup\n' "$GS_DOT_INSTALL_ENV" >&2
+		printf 'gs-transcriptor: no pude leer %s; corré gs-transcriptor setup\n' "$GS_TRANSCRIPTOR_INSTALL_ENV" >&2
 		exit 1
 	fi
 }
@@ -328,7 +328,7 @@ dispatch_mode() {
 			"docker_${gs_action}" "$@"
 			;;
 		*)
-			printf "gs-dot: error: modo guardado inválido '%s'; corré gs-dot setup\n" "${MODE:-}" >&2
+			printf "gs-transcriptor: error: modo guardado inválido '%s'; corré gs-transcriptor setup\n" "${MODE:-}" >&2
 			exit 1
 			;;
 	esac
@@ -336,41 +336,41 @@ dispatch_mode() {
 
 cmd_config() {
 	if ! print_config; then
-		printf 'gs-dot: todavía no está configurado; corré gs-dot setup\n' >&2
+		printf 'gs-transcriptor: todavía no está configurado; corré gs-transcriptor setup\n' >&2
 		exit 1
 	fi
 }
 
 cmd_update() {
 	[ $# -eq 0 ] || err_usage "argumento inesperado '$1'"
-	if [ -d "$GS_DOT_APP_DIR/.git" ] && command -v git >/dev/null 2>&1; then
-		printf 'gs-dot: actualizando con git en %s\n' "$GS_DOT_APP_DIR"
-		if ! git -C "$GS_DOT_APP_DIR" pull --ff-only; then
-			printf 'gs-dot: error: no pude actualizar con git pull --ff-only\n' >&2
+	if [ -d "$GS_TRANSCRIPTOR_APP_DIR/.git" ] && command -v git >/dev/null 2>&1; then
+		printf 'gs-transcriptor: actualizando con git en %s\n' "$GS_TRANSCRIPTOR_APP_DIR"
+		if ! git -C "$GS_TRANSCRIPTOR_APP_DIR" pull --ff-only; then
+			printf 'gs-transcriptor: error: no pude actualizar con git pull --ff-only\n' >&2
 			exit 1
 		fi
-	elif [ -f "$GS_DOT_APP_DIR/.gs-dot-source" ]; then
-		gs_source=$(cat "$GS_DOT_APP_DIR/.gs-dot-source")
+	elif [ -f "$GS_TRANSCRIPTOR_APP_DIR/.gs-transcriptor-source" ]; then
+		gs_source=$(cat "$GS_TRANSCRIPTOR_APP_DIR/.gs-transcriptor-source")
 		if [ -n "$gs_source" ] && [ -f "$gs_source/install.sh" ]; then
-			printf 'gs-dot: actualizando desde %s\n' "$gs_source"
-			GS_DOT_SOURCE="$gs_source" sh "$gs_source/install.sh"
+			printf 'gs-transcriptor: actualizando desde %s\n' "$gs_source"
+			GS_TRANSCRIPTOR_SOURCE="$gs_source" sh "$gs_source/install.sh"
 		else
 			gs_update_download
 		fi
 	else
 		gs_update_download
 	fi
-	printf "gs-dot: actualizado; corré 'gs-dot start' de nuevo\n"
+	printf "gs-transcriptor: actualizado; corré 'gs-transcriptor start' de nuevo\n"
 }
 
 gs_update_download() {
 	command -v curl >/dev/null 2>&1 || {
-		printf 'gs-dot: error: falta curl para actualizar\n' >&2
+		printf 'gs-transcriptor: error: falta curl para actualizar\n' >&2
 		exit 1
 	}
-	printf 'gs-dot: descargando la última versión\n'
+	printf 'gs-transcriptor: descargando la última versión\n'
 	gs_installer=$(curl -fsSL https://raw.githubusercontent.com/AncientGear/gs-dot-transcriptor/main/install.sh) || {
-		printf 'gs-dot: error: no pude descargar install.sh\n' >&2
+		printf 'gs-transcriptor: error: no pude descargar install.sh\n' >&2
 		exit 1
 	}
 	printf '%s\n' "$gs_installer" | sh
@@ -390,65 +390,102 @@ cmd_uninstall() {
 	done
 
 	gs_remove_failed=0
-	if [ -f "$GS_DOT_INSTALL_ENV" ]; then
+	gs_uninstall_mode=""
+	if [ -f "$GS_TRANSCRIPTOR_INSTALL_ENV" ]; then
 		if load_config 2>/dev/null; then
-			case "${MODE:-}" in
+			gs_uninstall_mode="${MODE:-}"
+			case "$MODE" in
 				daemon) ( daemon_stop ) >/dev/null 2>&1 || true; ( daemon_remove ) || gs_remove_failed=1 ;;
 				docker) ( docker_stop ) >/dev/null 2>&1 || true; ( docker_remove ) || gs_remove_failed=1 ;;
 			esac
 		fi
 	fi
 	if [ "$gs_remove_failed" -eq 1 ]; then
-		printf 'gs-dot: error: no se pudo quitar el modo; se conservan la app y sus archivos para reintentar\n' >&2
+		printf 'gs-transcriptor: error: no se pudo quitar el modo; se conservan la app y sus archivos para reintentar\n' >&2
 		exit 1
 	fi
 
-	if [ -d "$GS_DOT_APP_DIR" ] || [ -L "$GS_DOT_APP_DIR" ]; then
-		rm -rf "$GS_DOT_APP_DIR"
+	if [ -d "$GS_TRANSCRIPTOR_APP_DIR" ] || [ -L "$GS_TRANSCRIPTOR_APP_DIR" ]; then
+		rm -rf "$GS_TRANSCRIPTOR_APP_DIR"
 	fi
 	# Only our own link goes: a file or a link to something else at that path
 	# belongs to the user and stays.
-	if [ -L "$GS_DOT_BIN_DIR/gs-dot" ] && [ "$(readlink "$GS_DOT_BIN_DIR/gs-dot")" = "$GS_DOT_APP_DIR/bin/gs-dot" ]; then
-		rm -f "$GS_DOT_BIN_DIR/gs-dot"
-	elif [ -e "$GS_DOT_BIN_DIR/gs-dot" ] || [ -L "$GS_DOT_BIN_DIR/gs-dot" ]; then
-		printf 'gs-dot: aviso: dejo %s: no es el enlace que creó el instalador\n' "$GS_DOT_BIN_DIR/gs-dot" >&2
+	if [ -L "$GS_TRANSCRIPTOR_BIN_DIR/gs-transcriptor" ] && [ "$(readlink "$GS_TRANSCRIPTOR_BIN_DIR/gs-transcriptor")" = "$GS_TRANSCRIPTOR_APP_DIR/bin/gs-transcriptor" ]; then
+		rm -f "$GS_TRANSCRIPTOR_BIN_DIR/gs-transcriptor"
+	elif [ -e "$GS_TRANSCRIPTOR_BIN_DIR/gs-transcriptor" ] || [ -L "$GS_TRANSCRIPTOR_BIN_DIR/gs-transcriptor" ]; then
+		printf 'gs-transcriptor: aviso: dejo %s: no es el enlace que creó el instalador\n' "$GS_TRANSCRIPTOR_BIN_DIR/gs-transcriptor" >&2
 	fi
-	rmdir "$GS_DOT_HOME" 2>/dev/null || true
-	rmdir "$GS_DOT_BIN_DIR" 2>/dev/null || true
-	if [ "$GS_DOT_HOME" = "$HOME/.local/share/gs-dot" ]; then
+	rmdir "$GS_TRANSCRIPTOR_HOME" 2>/dev/null || true
+	rmdir "$GS_TRANSCRIPTOR_BIN_DIR" 2>/dev/null || true
+	if [ "$GS_TRANSCRIPTOR_HOME" = "$HOME/.local/share/gs-transcriptor" ]; then
 		rmdir "$HOME/.local/share" 2>/dev/null || true
 	fi
-	if [ "$GS_DOT_HOME" = "$HOME/.local/share/gs-dot" ] && [ "$GS_DOT_BIN_DIR" = "$HOME/.local/bin" ]; then
+	if [ "$GS_TRANSCRIPTOR_HOME" = "$HOME/.local/share/gs-transcriptor" ] && [ "$GS_TRANSCRIPTOR_BIN_DIR" = "$HOME/.local/bin" ]; then
 		rmdir "$HOME/.local" 2>/dev/null || true
 	fi
 
 	if [ "$gs_purge" -eq 1 ]; then
-		if [ -d "$GS_DOT_CONFIG_DIR" ]; then
-			rm -rf "$GS_DOT_CONFIG_DIR"
-			printf 'gs-dot: eliminado %s (ahí vivía la clave de acceso)\n' "$GS_DOT_CONFIG_DIR"
+		gs_docker_key_dir=0
+		if [ "$gs_uninstall_mode" = "docker" ] && [ -d "$GS_TRANSCRIPTOR_CONFIG_DIR/docker" ]; then
+			gs_docker_key_dir=1
+		fi
+		if [ -d "$GS_TRANSCRIPTOR_CONFIG_DIR" ]; then
+			rm -rf "$GS_TRANSCRIPTOR_CONFIG_DIR"
+			if [ "$gs_docker_key_dir" -eq 1 ]; then
+				printf 'gs-transcriptor: eliminado %s (ahí vivía la clave de acceso)\n' "$GS_TRANSCRIPTOR_CONFIG_DIR/docker"
+			else
+				printf 'gs-transcriptor: eliminado %s\n' "$GS_TRANSCRIPTOR_CONFIG_DIR"
+			fi
+		fi
+		if [ "$gs_uninstall_mode" = "daemon" ] && [ -d "$GS_TRANSCRIPTOR_DAEMON_CONFIG_DIR" ]; then
+			rm -rf "$GS_TRANSCRIPTOR_DAEMON_CONFIG_DIR"
+			printf 'gs-transcriptor: eliminado %s (ahí vivía la clave de acceso)\n' "$GS_TRANSCRIPTOR_DAEMON_CONFIG_DIR"
 		fi
 	else
-		if [ -d "$GS_DOT_CONFIG_DIR" ]; then
+		gs_kept_any=0
+		if [ -d "$GS_TRANSCRIPTOR_CONFIG_DIR" ]; then
+			gs_kept_any=1
+		fi
+		gs_daemon_dir_kept=0
+		if [ "$gs_uninstall_mode" = "daemon" ] && [ -d "$GS_TRANSCRIPTOR_DAEMON_CONFIG_DIR" ]; then
+			gs_daemon_dir_kept=1
+			gs_kept_any=1
+		fi
+		if [ "$gs_kept_any" -eq 1 ]; then
+			if [ "$gs_daemon_dir_kept" -eq 1 ]; then
+				gs_cfg_desc="$GS_TRANSCRIPTOR_CONFIG_DIR y $GS_TRANSCRIPTOR_DAEMON_CONFIG_DIR"
+				gs_key_desc="$GS_TRANSCRIPTOR_DAEMON_CONFIG_DIR"
+			else
+				gs_cfg_desc="$GS_TRANSCRIPTOR_CONFIG_DIR"
+				if [ "$gs_uninstall_mode" = "docker" ]; then
+					gs_key_desc="$GS_TRANSCRIPTOR_CONFIG_DIR/docker"
+				else
+					gs_key_desc="$GS_TRANSCRIPTOR_CONFIG_DIR"
+				fi
+			fi
 			if [ -t 0 ]; then
-				printf 'gs-dot: ¿borrar también %s? Ahí vive la clave de acceso y tus ajustes [s/N]: ' "$GS_DOT_CONFIG_DIR"
+				printf 'gs-transcriptor: ¿borrar también %s? Ahí vive la clave de acceso y tus ajustes [s/N]: ' "$gs_cfg_desc"
 				if ! IFS= read -r gs_answer; then
 					gs_answer=""
 				fi
 				case "$gs_answer" in
 					s|S|si|sí|Si|Sí|y|Y|yes|YES)
-						rm -rf "$GS_DOT_CONFIG_DIR"
-						printf '\ngs-dot: eliminado %s\n' "$GS_DOT_CONFIG_DIR"
+						rm -rf "$GS_TRANSCRIPTOR_CONFIG_DIR"
+						if [ "$gs_daemon_dir_kept" -eq 1 ]; then
+							rm -rf "$GS_TRANSCRIPTOR_DAEMON_CONFIG_DIR"
+						fi
+						printf '\ngs-transcriptor: eliminado %s\n' "$gs_cfg_desc"
 						;;
 					*)
-						printf '\ngs-dot: se conserva %s (ahí vive la clave de acceso)\n' "$GS_DOT_CONFIG_DIR"
+						printf '\ngs-transcriptor: se conserva %s (ahí vive la clave de acceso)\n' "$gs_cfg_desc"
 						;;
 				esac
 			else
-				printf 'gs-dot: se conserva %s (ahí vive la clave de acceso); usá --purge para borrarlo\n' "$GS_DOT_CONFIG_DIR"
+				printf 'gs-transcriptor: se conserva %s (la clave de acceso está en %s); usá --purge para borrarlos\n' "$gs_cfg_desc" "$gs_key_desc"
 			fi
 		fi
 	fi
-	printf 'gs-dot: desinstalado\n'
+	printf 'gs-transcriptor: desinstalado\n'
 }
 
 cmd="${1:-help}"
@@ -466,6 +503,6 @@ case "$cmd" in
 	uninstall) cmd_uninstall "$@" ;;
 	config) cmd_config "$@" ;;
 	help|-h|--help) usage ;;
-	--version|-V) printf 'gs-dot %s\n' "$GS_DOT_VERSION" ;;
-	*) err_usage "comando desconocido '$cmd' (probá gs-dot help)" ;;
+	--version|-V) printf 'gs-transcriptor %s\n' "$GS_TRANSCRIPTOR_VERSION" ;;
+	*) err_usage "comando desconocido '$cmd' (probá gs-transcriptor help)" ;;
 esac

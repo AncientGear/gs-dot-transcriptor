@@ -1,10 +1,10 @@
 #!/bin/sh
-# Docker mode tests for gs-dot (T3). POSIX sh, no external runner.
+# Docker mode tests for gs-transcriptor (T3). POSIX sh, no external runner.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
-unset XDG_CONFIG_HOME GS_DOT_HOME GS_DOT_BIN_DIR GS_DOT_REPO GS_DOT_REF GS_DOT_IMAGE || true
-TMP_ROOT=$(mktemp -d -t gs-dot-docker-tests.XXXXXX)
+unset XDG_CONFIG_HOME GS_TRANSCRIPTOR_HOME GS_TRANSCRIPTOR_BIN_DIR GS_TRANSCRIPTOR_REPO GS_TRANSCRIPTOR_REF GS_TRANSCRIPTOR_IMAGE || true
+TMP_ROOT=$(mktemp -d -t gs-transcriptor-docker-tests.XXXXXX)
 STUB_BIN="$TMP_ROOT/stub-bin"
 trap 'rm -rf "$TMP_ROOT"' 0 1 2 15
 
@@ -66,7 +66,7 @@ new_home() {
 	printf '%s' "$h"
 }
 run_install() {
-	HOME="$1" GS_DOT_SOURCE="$ROOT" sh "$ROOT/install.sh" 2>&1
+	HOME="$1" GS_TRANSCRIPTOR_SOURCE="$ROOT" sh "$ROOT/install.sh" 2>&1
 }
 
 reset_scenario() {
@@ -98,9 +98,9 @@ run_gs() {
 	STUB_UID="${TEST_UID:-1000}" \
 	STUB_GID="${TEST_GID:-1000}" \
 	STUB_RUNNING="${TEST_RUNNING:-running}" \
-	GS_DOT_HEALTH_TIMEOUT="${TEST_HEALTH_TIMEOUT:-60}" \
-	GS_DOT_IMAGE="${TEST_IMAGE:-}" \
-	"$home/.local/bin/gs-dot" "$@"
+	GS_TRANSCRIPTOR_HEALTH_TIMEOUT="${TEST_HEALTH_TIMEOUT:-60}" \
+	GS_TRANSCRIPTOR_IMAGE="${TEST_IMAGE:-}" \
+	"$home/.local/bin/gs-transcriptor" "$@"
 }
 
 setup_docker() {
@@ -185,16 +185,16 @@ H=$(new_home linux-cpu)
 run_install "$H" >/dev/null
 setup_docker "$H" --gpu off --port 4321 --whisper-model base --engine pi
 SECRET="super-secret-token-docker-cpu-123"
-mkdir -p "$H/.config/gs-dot/docker"
-chmod 700 "$H/.config/gs-dot/docker"
-printf '%s\n' "$SECRET" >"$H/.config/gs-dot/docker/token"
-chmod 600 "$H/.config/gs-dot/docker/token"
+mkdir -p "$H/.config/gs-transcriptor/docker"
+chmod 700 "$H/.config/gs-transcriptor/docker"
+printf '%s\n' "$SECRET" >"$H/.config/gs-transcriptor/docker/token"
+chmod 600 "$H/.config/gs-transcriptor/docker/token"
 
 if ! out=$(run_gs "$H" start 2>"$TMP_ROOT/err"); then
 	fail "linux cpu start exited non-zero: $out $(cat "$TMP_ROOT/err")"
 fi
-COMPOSE="$H/.local/share/gs-dot/docker/compose.yaml"
-BIND_DIR="$H/.config/gs-dot/docker"
+COMPOSE="$H/.local/share/gs-transcriptor/docker/compose.yaml"
+BIND_DIR="$H/.config/gs-transcriptor/docker"
 [ -f "$COMPOSE" ] || fail "start did not write $COMPOSE"
 assert_mode "$BIND_DIR" 700 "docker bind dir"
 assert_file_contains "$COMPOSE" "ghcr.io/ancientgear/gs-dot:latest" "compose image"
@@ -209,11 +209,11 @@ assert_file_contains "$COMPOSE" "WHISPER_DEVICE: 'cpu'" "compose whisper device"
 assert_file_not_contains "$COMPOSE" "gpus" "CPU compose must not request gpus"
 assert_file_not_contains "$COMPOSE" "build:" "compose never builds"
 assert_file_not_contains "$COMPOSE" "user:" "uid 1000 uses the image default user"
-assert_file_not_contains "$COMPOSE" "gs-dot-init" "uid 1000 needs no init service"
-assert_file_contains "$COMPOSE" "name: gs-dot" "compose project name"
-assert_file_contains "$COMPOSE" "source: gs-dot-home" "compose named volume source"
+assert_file_not_contains "$COMPOSE" "gs-transcriptor-init" "uid 1000 needs no init service"
+assert_file_contains "$COMPOSE" "name: gs-transcriptor" "compose project name"
+assert_file_contains "$COMPOSE" "source: gs-transcriptor-home" "compose named volume source"
 assert_file_contains "$COMPOSE" "target: /home/app" "compose named volume target"
-assert_file_contains "$COMPOSE" "  gs-dot-home:" "compose top-level volume declaration"
+assert_file_contains "$COMPOSE" "  gs-transcriptor-home:" "compose top-level volume declaration"
 pass "CPU compose uses the GHCR image, loopback port, 0700 bind dir and install.env values"
 
 pull_line=$(grep -n ' pull$' "$H/stub.log" 2>/dev/null | head -1 | cut -d: -f1)
@@ -227,7 +227,7 @@ fi
 assert_contains "$out" "$BIND_DIR/token" "non-TTY start output shows the key path"
 assert_not_contains "$out" "$SECRET" "non-TTY start output"
 assert_not_contains "$(cat "$TMP_ROOT/err")" "$SECRET" "non-TTY start stderr"
-for f in "$COMPOSE" "$H/.config/gs-dot/install.env" "$H/stub.log"; do
+for f in "$COMPOSE" "$H/.config/gs-transcriptor/install.env" "$H/stub.log"; do
 	assert_key_absent "$f" "$SECRET" "docker mode"
 done
 pass "start pulls before up, never builds, and never prints or writes the key"
@@ -261,7 +261,7 @@ if ! out=$(run_gs "$H" uninstall 2>&1); then
 	fail "uninstall exited non-zero in docker mode: $out"
 fi
 assert_file_contains "$H/stub.log" "down --volumes" "remove runs compose down --volumes"
-assert_file_absent "$H/.local/share/gs-dot/docker" "docker_remove"
+assert_file_absent "$H/.local/share/gs-transcriptor/docker" "docker_remove"
 [ -f "$BIND_DIR/token" ] || fail "non-purge uninstall removed the docker config dir"
 assert_not_contains "$out" "$SECRET" "uninstall output"
 assert_contains "$out" "desinstalado" "uninstall output"
@@ -273,19 +273,19 @@ H=$(new_home docker-remove-fail)
 run_install "$H" >/dev/null
 setup_docker "$H" --gpu off --port 4329 --whisper-model base --engine pi
 run_gs "$H" start >/dev/null 2>&1 || fail "start before docker remove failure"
-COMPOSE="$H/.local/share/gs-dot/docker/compose.yaml"
+COMPOSE="$H/.local/share/gs-transcriptor/docker/compose.yaml"
 for mode in daemon down; do
 	reset_scenario
 	if [ "$mode" = daemon ]; then TEST_DOCKER_DAEMON=fail; else TEST_COMPOSE_DOWN=fail; fi
 	set +e; out=$(run_gs "$H" uninstall 2>&1); rc=$?; set -e
 	[ "$rc" -ne 0 ] || fail "uninstall should fail when docker is $mode: $out"
-	assert_contains "$out" "docker compose -p gs-dot -f $COMPOSE down --volumes" "docker_remove hint ($mode)"
-	[ -f "$COMPOSE" ] && [ -d "$H/.local/share/gs-dot/app" ] || fail "docker remove failure ($mode) deleted compose or app"
+	assert_contains "$out" "docker compose -p gs-transcriptor -f $COMPOSE down --volumes" "docker_remove hint ($mode)"
+	[ -f "$COMPOSE" ] && [ -d "$H/.local/share/gs-transcriptor/app" ] || fail "docker remove failure ($mode) deleted compose or app"
 done
 reset_scenario
 pass "docker_remove keeps compose and prints the finish command when Docker is unavailable or down fails"
 
-# --- Linux GPU auto with nvidia-smi + GS_DOT_IMAGE tag override
+# --- Linux GPU auto with nvidia-smi + GS_TRANSCRIPTOR_IMAGE tag override
 reset_scenario
 TEST_NVIDIA=ok
 TEST_IMAGE=v1.2.3
@@ -295,13 +295,13 @@ setup_docker "$H" --gpu auto --port 4322 --whisper-model small --engine pi
 if ! run_gs "$H" start >/dev/null 2>"$TMP_ROOT/err"; then
 	fail "linux gpu start exited non-zero: $(cat "$TMP_ROOT/err")"
 fi
-COMPOSE="$H/.local/share/gs-dot/docker/compose.yaml"
-assert_file_contains "$COMPOSE" "ghcr.io/ancientgear/gs-dot:v1.2.3-gpu" "GPU tag uses GS_DOT_IMAGE override"
+COMPOSE="$H/.local/share/gs-transcriptor/docker/compose.yaml"
+assert_file_contains "$COMPOSE" "ghcr.io/ancientgear/gs-dot:v1.2.3-gpu" "GPU tag uses GS_TRANSCRIPTOR_IMAGE override"
 assert_file_contains "$COMPOSE" "gpus: all" "GPU compose requests gpus: all"
 assert_file_contains "$COMPOSE" "WHISPER_DEVICE: 'cuda'" "GPU whisper device"
 assert_file_contains "$COMPOSE" "WHISPER_MODEL: 'small'" "GPU whisper model"
 assert_file_contains "$COMPOSE" "WHISPER_COMPUTE_TYPE: 'float16'" "GPU compute type"
-pass "GPU=auto on Linux pulls the -gpu tag with gpus: all and honors GS_DOT_IMAGE"
+pass "GPU=auto on Linux pulls the -gpu tag with gpus: all and honors GS_TRANSCRIPTOR_IMAGE"
 
 # --- Linux GPU auto without nvidia-smi stays CPU
 reset_scenario
@@ -310,7 +310,7 @@ H=$(new_home linux-cpu-fallback)
 run_install "$H" >/dev/null
 setup_docker "$H" --gpu auto --port 4323 --whisper-model base --engine pi
 run_gs "$H" start >/dev/null 2>&1 || fail "linux cpu fallback start exited non-zero"
-COMPOSE="$H/.local/share/gs-dot/docker/compose.yaml"
+COMPOSE="$H/.local/share/gs-transcriptor/docker/compose.yaml"
 assert_file_contains "$COMPOSE" "ghcr.io/ancientgear/gs-dot:latest" "fallback CPU image"
 assert_file_not_contains "$COMPOSE" "ghcr.io/ancientgear/gs-dot:latest-gpu" "fallback must not use the GPU tag"
 assert_file_not_contains "$COMPOSE" "gpus" "fallback must not request gpus"
@@ -327,7 +327,7 @@ setup_docker "$H" --gpu on --port 4473 --whisper-model small --engine pi
 if ! out=$(run_gs "$H" start 2>"$TMP_ROOT/err"); then
 	fail "macOS start exited non-zero: $out $(cat "$TMP_ROOT/err")"
 fi
-COMPOSE="$H/.local/share/gs-dot/docker/compose.yaml"
+COMPOSE="$H/.local/share/gs-transcriptor/docker/compose.yaml"
 assert_file_contains "$COMPOSE" "ghcr.io/ancientgear/gs-dot:latest" "macOS CPU image"
 assert_file_not_contains "$COMPOSE" "ghcr.io/ancientgear/gs-dot:latest-gpu" "macOS must never use the GPU tag"
 assert_file_not_contains "$COMPOSE" "gpus" "macOS must never request gpus"
@@ -337,10 +337,10 @@ assert_contains "$(cat "$TMP_ROOT/err")" "GPU no disponible en Darwin" "macOS GP
 # the same user mapping and volume chown as Linux (the image runs as uid 1000).
 HOME="$H" PATH="$STUB_BIN:$PATH" STUB_LOG="$H/stub.log" STUB_OS=Darwin \
 	STUB_UID=501 STUB_GID=20 \
-	sh -c '. "$1/lib/gs-dot/common.sh"; . "$1/lib/gs-dot/daemon.sh"; . "$1/lib/gs-dot/docker.sh"; MODE=docker; GPU=off; PORT=4473; WHISPER_MODEL=small; docker_write_compose off' \
-	sh "$H/.local/share/gs-dot/app" || fail "docker_write_compose failed on Darwin"
+	sh -c '. "$1/lib/gs-transcriptor/common.sh"; . "$1/lib/gs-transcriptor/daemon.sh"; . "$1/lib/gs-transcriptor/docker.sh"; MODE=docker; GPU=off; PORT=4473; WHISPER_MODEL=small; docker_write_compose off' \
+	sh "$H/.local/share/gs-transcriptor/app" || fail "docker_write_compose failed on Darwin"
 assert_file_contains "$COMPOSE" 'user: "501:20"' "macOS maps the host uid for the bind dir"
-assert_file_contains "$COMPOSE" "gs-dot-init" "macOS chowns the engine volume for a foreign uid"
+assert_file_contains "$COMPOSE" "gs-transcriptor-init" "macOS chowns the engine volume for a foreign uid"
 assert_file_contains "$COMPOSE" "chown -R 501:20 /home/app" "macOS init service chowns to the host gid"
 assert_file_contains "$COMPOSE" "condition: service_completed_successfully" "macOS main waits for init"
 pass "macOS stays CPU even with --gpu on and maps a foreign host uid"
@@ -353,11 +353,11 @@ H=$(new_home other-uid)
 run_install "$H" >/dev/null
 HOME="$H" PATH="$STUB_BIN:$PATH" STUB_LOG="$H/stub.log" STUB_OS=Linux \
 	STUB_UID=1234 STUB_GID=1234 \
-	sh -c '. "$1/lib/gs-dot/common.sh"; . "$1/lib/gs-dot/daemon.sh"; . "$1/lib/gs-dot/docker.sh"; MODE=docker; GPU=off; PORT=4325; WHISPER_MODEL=base; docker_write_compose off' \
-	sh "$H/.local/share/gs-dot/app" || fail "docker_write_compose failed for uid 1234"
-COMPOSE="$H/.local/share/gs-dot/docker/compose.yaml"
+	sh -c '. "$1/lib/gs-transcriptor/common.sh"; . "$1/lib/gs-transcriptor/daemon.sh"; . "$1/lib/gs-transcriptor/docker.sh"; MODE=docker; GPU=off; PORT=4325; WHISPER_MODEL=base; docker_write_compose off' \
+	sh "$H/.local/share/gs-transcriptor/app" || fail "docker_write_compose failed for uid 1234"
+COMPOSE="$H/.local/share/gs-transcriptor/docker/compose.yaml"
 assert_file_contains "$COMPOSE" 'user: "1234:1234"' "uid mapping on the main service"
-assert_file_contains "$COMPOSE" "gs-dot-init" "one-shot init service for volume ownership"
+assert_file_contains "$COMPOSE" "gs-transcriptor-init" "one-shot init service for volume ownership"
 assert_file_contains "$COMPOSE" "chown -R 1234:1234 /home/app" "init service chowns the engine volume"
 assert_file_contains "$COMPOSE" "condition: service_completed_successfully" "main waits for init"
 pass "Linux host uid != 1000 maps user: and chowns the named volume once"
@@ -373,8 +373,8 @@ out=$(run_gs "$H" start 2>"$TMP_ROOT/err")
 rc=$?
 set -e
 [ "$rc" -ne 0 ] || fail "start with a stopped docker daemon should fail"
-assert_eq "$(cat "$TMP_ROOT/err")" "gs-dot: error: el daemon de Docker no está corriendo (arrancá Docker e intentá de nuevo)" "stopped docker daemon error"
-assert_file_absent "$H/.local/share/gs-dot/docker/compose.yaml" "stopped daemon must not write compose"
+assert_eq "$(cat "$TMP_ROOT/err")" "gs-transcriptor: error: el daemon de Docker no está corriendo (arrancá Docker e intentá de nuevo)" "stopped docker daemon error"
+assert_file_absent "$H/.local/share/gs-transcriptor/docker/compose.yaml" "stopped daemon must not write compose"
 
 reset_scenario
 TEST_COMPOSE=fail
@@ -386,7 +386,7 @@ out=$(run_gs "$H" start 2>"$TMP_ROOT/err")
 rc=$?
 set -e
 [ "$rc" -ne 0 ] || fail "start without docker compose should fail"
-assert_eq "$(cat "$TMP_ROOT/err")" "gs-dot: error: falta Docker Compose v2 ('docker compose')" "missing docker compose error"
+assert_eq "$(cat "$TMP_ROOT/err")" "gs-transcriptor: error: falta Docker Compose v2 ('docker compose')" "missing docker compose error"
 
 reset_scenario
 H=$(new_home no-docker)
@@ -397,11 +397,11 @@ mkdir -p "$MINBIN"
 ln -s "$(command -v dirname)" "$MINBIN/dirname"
 ln -s "$(command -v readlink)" "$MINBIN/readlink"
 set +e
-out=$(HOME="$H" PATH="$MINBIN" "$H/.local/bin/gs-dot" start 2>&1)
+out=$(HOME="$H" PATH="$MINBIN" "$H/.local/bin/gs-transcriptor" start 2>&1)
 rc=$?
 set -e
 [ "$rc" -ne 0 ] || fail "start without docker should fail"
-assert_eq "$out" "gs-dot: error: falta docker (necesitás Docker instalado para el modo docker)" "missing docker error"
+assert_eq "$out" "gs-transcriptor: error: falta docker (necesitás Docker instalado para el modo docker)" "missing docker error"
 pass "missing docker, missing compose and a stopped daemon give exact Spanish errors"
 
 printf 'all tests passed\n'
