@@ -256,32 +256,62 @@ docker_service_running() {
 	[ -n "$docker_ps_out" ]
 }
 
-# The lock dir holds its owner's pid: a lock whose owner is gone (killed launcher,
-# power loss) is taken over instead of blocking every later launch.
+# Serializes the start decision of overlapping launches (R4-001).
+# - With flock(1) (Linux): the kernel drops the lock when its holder dies, so a
+#   crash can never leave a stale lock.
+# - Without it (macOS): the lock is a symlink whose target is the owner pid,
+#   created atomically by ln -s (never empty). A dead owner's lock is removed only
+#   by the holder of a second "reap" symlink, after re-checking under it: the lock
+#   can then only be released by its owner (dead) or by that reaper, so two
+#   contenders can never both take it over. A reaper that dies inside that short
+#   window leaves its reap link behind; the next contender removes it once its
+#   owner is dead.
+docker_pid_dead() {
+	case "$1" in ''|*[!0-9]*) return 1 ;; esac
+	! kill -0 "$1" 2>/dev/null
+}
 docker_lock_acquire() {
-	mkdir -p "$GS_TRANSCRIPTOR_HOME/run" || return 1
-	docker_lock_dir="$GS_TRANSCRIPTOR_HOME/run/docker.lock"
+	docker_run_dir="$GS_TRANSCRIPTOR_HOME/run"
+	mkdir -p "$docker_run_dir" || return 1
+	if [ "${GS_TRANSCRIPTOR_NO_FLOCK:-0}" != 1 ] && command -v flock >/dev/null 2>&1; then
+		exec 9>"$docker_run_dir/docker.flock" || return 1
+		if ! flock -w 60 9; then
+			exec 9>&-
+			printf 'gs-transcriptor: error: otra instancia está iniciando Docker\n' >&2
+			return 1
+		fi
+		docker_lock_held=flock
+		return 0
+	fi
+	docker_lock_link="$docker_run_dir/docker.lock"
+	docker_reap_link="$docker_run_dir/docker.reap"
 	docker_lock_try=0
-	while ! mkdir "$docker_lock_dir" 2>/dev/null; do
-		docker_lock_owner=$(cat "$docker_lock_dir/pid" 2>/dev/null || true)
-		case "$docker_lock_owner" in
-			''|*[!0-9]*) ;;
-			*) if ! kill -0 "$docker_lock_owner" 2>/dev/null; then
-				rm -f "$docker_lock_dir/pid"; rmdir "$docker_lock_dir" 2>/dev/null || true; continue
-			fi ;;
-		esac
+	while ! ln -s "$$" "$docker_lock_link" 2>/dev/null; do
+		docker_lock_owner=$(readlink "$docker_lock_link" 2>/dev/null || true)
+		if docker_pid_dead "$docker_lock_owner"; then
+			if ln -s "$$" "$docker_reap_link" 2>/dev/null; then
+				if [ "$(readlink "$docker_lock_link" 2>/dev/null || true)" = "$docker_lock_owner" ] && docker_pid_dead "$docker_lock_owner"; then
+					rm -f "$docker_lock_link"
+				fi
+				rm -f "$docker_reap_link"
+				continue
+			fi
+			docker_reaper=$(readlink "$docker_reap_link" 2>/dev/null || true)
+			if docker_pid_dead "$docker_reaper" && [ "$(readlink "$docker_reap_link" 2>/dev/null || true)" = "$docker_reaper" ]; then
+				rm -f "$docker_reap_link"
+			fi
+		fi
 		docker_lock_try=$((docker_lock_try + 1))
 		if [ "$docker_lock_try" -ge 600 ]; then printf 'gs-transcriptor: error: otra instancia está iniciando Docker\n' >&2; return 1; fi
 		sleep 0.1
 	done
-	printf '%s\n' "$$" >"$docker_lock_dir/pid" 2>/dev/null || true
-	docker_lock_held=1
+	docker_lock_held=link
 }
 docker_lock_release() {
-	if [ "${docker_lock_held:-0}" = 1 ]; then
-		rm -f "$GS_TRANSCRIPTOR_HOME/run/docker.lock/pid"
-		rmdir "$GS_TRANSCRIPTOR_HOME/run/docker.lock" 2>/dev/null || true
-	fi
+	case "${docker_lock_held:-0}" in
+		flock) exec 9>&- ;;
+		link) [ "$(readlink "$GS_TRANSCRIPTOR_HOME/run/docker.lock" 2>/dev/null || true)" != "$$" ] || rm -f "$GS_TRANSCRIPTOR_HOME/run/docker.lock" ;;
+	esac
 	docker_lock_held=0
 }
 docker_launcher_register() {

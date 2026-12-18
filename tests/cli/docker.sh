@@ -623,18 +623,50 @@ wait "$B" || fail "second overlapping launch failed"
 [ ! -f "$H/docker.running" ] || fail "last launcher did not stop the docker stack"
 pass "overlapping launches serialize up and stop only when the last launcher exits"
 
-# --- validator regression: a lock left by a dead launcher is recovered ------
+# --- R3-001 (review-45a788da733d77ae): stale locks are recovered atomically --
+# Linux: flock(1) is released by the kernel when its holder dies; a leftover
+# lock file is harmless.
 reset_scenario
-H=$(new_home stale-lock)
+H=$(new_home stale-flock)
 run_install "$H" >/dev/null
 run_gs "$H" --reconfigure --mode docker --gpu off --port 4337 --whisper-model base --engine pi </dev/null >/dev/null 2>&1
 install_electron_stub "$H"
-mkdir -p "$H/.local/share/gs-transcriptor/run/docker.lock"
-printf '999999\n' >"$H/.local/share/gs-transcriptor/run/docker.lock/pid"
+mkdir -p "$H/.local/share/gs-transcriptor/run"
+: >"$H/.local/share/gs-transcriptor/run/docker.flock"
 started=$(date +%s)
-run_gs "$H" </dev/null >/dev/null 2>"$TMP_ROOT/err" || fail "launch with a stale docker lock failed: $(cat "$TMP_ROOT/err")"
+run_gs "$H" </dev/null >/dev/null 2>"$TMP_ROOT/err" || fail "launch with a leftover flock file failed: $(cat "$TMP_ROOT/err")"
+[ $(( $(date +%s) - started )) -lt 20 ] || fail "leftover flock file made the launch wait"
+pass "a leftover flock file does not block a launch"
+
+# Portable fallback (no flock, e.g. macOS): the lock is a symlink to its owner
+# pid; a dead owner's lock is reaped by one contender at a time.
+reset_scenario
+H=$(new_home stale-link)
+run_install "$H" >/dev/null
+run_gs "$H" --reconfigure --mode docker --gpu off --port 4338 --whisper-model base --engine pi </dev/null >/dev/null 2>&1
+install_electron_stub "$H"
+mkdir -p "$H/.local/share/gs-transcriptor/run"
+ln -s 999999 "$H/.local/share/gs-transcriptor/run/docker.lock"
+started=$(date +%s)
+GS_TRANSCRIPTOR_NO_FLOCK=1 run_gs "$H" </dev/null >/dev/null 2>"$TMP_ROOT/err" || fail "launch with a stale lock failed: $(cat "$TMP_ROOT/err")"
 [ $(( $(date +%s) - started )) -lt 20 ] || fail "stale docker lock made the launch wait for the timeout"
-[ ! -e "$H/.local/share/gs-transcriptor/run/docker.lock" ] || fail "stale docker lock left behind"
+[ ! -e "$H/.local/share/gs-transcriptor/run/docker.lock" ] && [ ! -L "$H/.local/share/gs-transcriptor/run/docker.lock" ] || fail "stale docker lock left behind"
 pass "a docker lock left by a dead launcher is recovered"
+
+reset_scenario
+H=$(new_home stale-race)
+run_install "$H" >/dev/null
+run_gs "$H" --reconfigure --mode docker --gpu off --port 4339 --whisper-model base --engine pi </dev/null >/dev/null 2>&1
+install_electron_stub "$H"
+mkdir -p "$H/.local/share/gs-transcriptor/run"
+ln -s 999999 "$H/.local/share/gs-transcriptor/run/docker.lock"
+GS_TRANSCRIPTOR_NO_FLOCK=1 TEST_UP_SLEEP=1 TEST_ELECTRON_SLEEP=2 run_gs "$H" </dev/null >/dev/null 2>&1 &
+A=$!
+GS_TRANSCRIPTOR_NO_FLOCK=1 TEST_UP_SLEEP=1 TEST_ELECTRON_SLEEP=2 run_gs "$H" </dev/null >/dev/null 2>&1 &
+B=$!
+wait "$A" || fail "first launch after a stale lock failed"
+wait "$B" || fail "second launch after a stale lock failed"
+[ "$(grep -cE 'docker compose .* up -d$' "$H/stub.log" || true)" -eq 1 ] || fail "two launchers took over the same stale lock and both ran up"
+pass "only one launcher takes over a stale lock"
 
 printf 'all tests passed\n'
