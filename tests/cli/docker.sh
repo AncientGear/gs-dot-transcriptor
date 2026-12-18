@@ -3,7 +3,9 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
-unset XDG_CONFIG_HOME GS_TRANSCRIPTOR_HOME GS_TRANSCRIPTOR_BIN_DIR GS_TRANSCRIPTOR_REPO GS_TRANSCRIPTOR_REF GS_TRANSCRIPTOR_IMAGE || true
+unset XDG_CONFIG_HOME XDG_DATA_HOME GS_TRANSCRIPTOR_HOME GS_TRANSCRIPTOR_BIN_DIR GS_TRANSCRIPTOR_REPO GS_TRANSCRIPTOR_REF GS_TRANSCRIPTOR_IMAGE GS_TRANSCRIPTOR_SKIP_NPM || true
+GS_TRANSCRIPTOR_SKIP_NPM=1
+export GS_TRANSCRIPTOR_SKIP_NPM
 TMP_ROOT=$(mktemp -d -t gs-transcriptor-docker-tests.XXXXXX)
 STUB_BIN="$TMP_ROOT/stub-bin"
 CLI_PID=""
@@ -194,6 +196,7 @@ EOF
 	cat >"$STUB_BIN/docker" <<'EOF'
 #!/bin/sh
 printf 'docker %s\n' "$*" >>"${STUB_LOG:-/dev/null}"
+state="${STUB_DOCKER_STATE:-${STUB_LOG%/*}/docker.running}"
 if [ "${1:-}" = "info" ]; then
   [ "${STUB_DOCKER_DAEMON:-ok}" = ok ] || exit 1
   exit 0
@@ -206,11 +209,20 @@ if [ "${1:-}" = "compose" ]; then
       exit 0
       ;;
     *" ps "*)
-      [ "${STUB_RUNNING:-running}" = running ] && printf '0123456789ab\n'
+      if [ -f "$state" ]; then printf 'gs-transcriptor\n'; fi
+      exit 0
+      ;;
+    *" up "*)
+      : >"$state"
+      exit 0
+      ;;
+    *" stop "*)
+      rm -f "$state"
       exit 0
       ;;
     *" down "*)
       [ "${STUB_COMPOSE_DOWN:-ok}" = ok ] || exit 1
+      rm -f "$state"
       ;;
     *" logs "*)
       exit 0
@@ -553,5 +565,28 @@ for mode in daemon down; do
 	[ -f "$COMPOSE" ] && [ -d "$H/.local/share/gs-transcriptor/app" ] || fail "docker remove failure ($mode) deleted compose or app"
 done
 pass "docker_remove keeps compose and prints the finish command when Docker is unavailable or down fails"
+
+# --- T2: a second launch while the stack is running does not stop it --------
+reset_scenario
+H=$(new_home docker-second-launch)
+run_install "$H" >/dev/null
+run_gs "$H" --reconfigure --mode docker --gpu off --port 4334 --whisper-model base --engine pi </dev/null >/dev/null 2>&1
+install_electron_stub "$H"
+BIND_DIR="$H/.config/gs-transcriptor/docker"
+mkdir -p "$BIND_DIR"
+chmod 700 "$BIND_DIR"
+printf 'second-launch-secret\n' >"$BIND_DIR/token"
+chmod 600 "$BIND_DIR/token"
+: >"$H/docker.running"
+if ! out=$(run_gs "$H" </dev/null 2>"$TMP_ROOT/err"); then
+	fail "second docker launch exited non-zero: $out $(cat "$TMP_ROOT/err")"
+fi
+[ -f "$H/docker.running" ] || fail "second launch removed/stopped the pre-running container"
+if grep -E 'docker compose .* stop$' "$H/stub.log" >/dev/null 2>&1; then
+	fail "second launch stopped the pre-running docker stack"
+fi
+grep -F 'electron .' "$H/stub.log" >/dev/null 2>&1 || fail "second launch did not run Electron"
+assert_not_contains "$out" "contenedor detenido" "second launch stop message"
+pass "second docker launch attaches to a pre-running stack and leaves it running on exit"
 
 printf 'all tests passed\n'

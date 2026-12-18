@@ -3,7 +3,9 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
-unset XDG_CONFIG_HOME GS_TRANSCRIPTOR_HOME GS_TRANSCRIPTOR_BIN_DIR GS_TRANSCRIPTOR_REPO GS_TRANSCRIPTOR_REF || true
+unset XDG_CONFIG_HOME XDG_DATA_HOME GS_TRANSCRIPTOR_HOME GS_TRANSCRIPTOR_BIN_DIR GS_TRANSCRIPTOR_REPO GS_TRANSCRIPTOR_REF GS_TRANSCRIPTOR_SKIP_NPM || true
+GS_TRANSCRIPTOR_SKIP_NPM=1
+export GS_TRANSCRIPTOR_SKIP_NPM
 TMP_ROOT=$(mktemp -d -t gs-transcriptor-cli-tests.XXXXXX)
 trap 'rm -rf "$TMP_ROOT"' 0 1 2 15
 
@@ -49,6 +51,74 @@ run_gs() {
 unexpected_msg() {
 	printf "gs-transcriptor: error: argumento inesperado '%s'; uso: gs-transcriptor [--reconfigure [opciones] | --uninstall [--purge] | --update | --help | --version]" "$1"
 }
+assert_file_line() {
+	[ -f "$1" ] || fail "$3: missing file $1"
+	grep -Fx -- "$2" "$1" >/dev/null 2>&1 || fail "$3: $1 does not have line [$2]"
+}
+assert_file_contains() {
+	[ -f "$1" ] || fail "$3: missing file $1"
+	grep -F -- "$2" "$1" >/dev/null 2>&1 || fail "$3: $1 does not contain [$2]"
+}
+min_path() {
+	mp="$TMP_ROOT/minpath.$1"
+	mkdir -p "$mp"
+	for c in mkdir tar rm rmdir mv ln chmod sed cat grep cut tr dirname readlink sh; do
+		cp=$(command -v "$c" 2>/dev/null || true)
+		[ -n "$cp" ] && ln -s "$cp" "$mp/$c"
+	done
+	cat >"$mp/uname" <<'EOF'
+#!/bin/sh
+printf '%s\n' "${STUB_OS:-Linux}"
+EOF
+	chmod +x "$mp/uname"
+	printf '%s' "$mp"
+}
+node_stub() {
+	cat >"$1/node" <<EOF
+#!/bin/sh
+printf 'node %s\n' "\$*" >>"\${STUB_LOG:-/dev/null}"
+if [ "\${1:-}" = "--version" ] || [ "\${1:-}" = "-v" ]; then
+	printf '%s\n' "$2"
+fi
+exit 0
+EOF
+	chmod +x "$1/node"
+}
+npm_stub() {
+	cat >"$1/npm" <<'EOF'
+#!/bin/sh
+printf 'npm cwd=%s args=%s\n' "$(pwd)" "$*" >>"${STUB_LOG:-/dev/null}"
+printf 'npm noise stdout\n'
+printf 'npm noise stderr\n' >&2
+exit "${STUB_NPM_EXIT:-0}"
+EOF
+	chmod +x "$1/npm"
+}
+udd_stub() {
+	cat >"$1/update-desktop-database" <<'EOF'
+#!/bin/sh
+printf 'update-desktop-database %s\n' "$*" >>"${STUB_LOG:-/dev/null}"
+exit 0
+EOF
+	chmod +x "$1/update-desktop-database"
+}
+terminal_stub() {
+	cat >"$1/$2" <<'EOF'
+#!/bin/sh
+printf '%s %s\n' "${STUB_TERM_NAME:-$0}" "$*" >"${STUB_TERM_LOG:-/dev/null}"
+exit 0
+EOF
+	chmod +x "$1/$2"
+}
+notify_stub() {
+	cat >"$1/$2" <<'EOF'
+#!/bin/sh
+printf '%s %s\n' "${STUB_NOTIFY_NAME:-$0}" "$*" >"${STUB_NOTIFY_LOG:-/dev/null}"
+exit 0
+EOF
+	chmod +x "$1/$2"
+}
+SH=$(command -v dash 2>/dev/null || command -v sh)
 
 # --- install, link and idempotent re-install ---------------------------------
 H1=$(new_home install)
@@ -60,6 +130,13 @@ fi
 [ -L "$H1/.local/bin/gs-transcriptor" ] || fail "install did not create bin symlink"
 assert_eq "$(readlink "$H1/.local/bin/gs-transcriptor")" "$H1/.local/share/gs-transcriptor/app/bin/gs-transcriptor" "bin symlink target"
 assert_contains "$out" "PATH" "install warns when bin dir is not on PATH"
+case "$out" in
+	*"Siguiente paso:"*"  gs-transcriptor"*) ;;
+	*) fail "install next step does not mention bare gs-transcriptor: $out" ;;
+esac
+case "$out" in
+	*"gs-transcriptor setup"*) fail "install still points at removed setup command: $out" ;;
+esac
 pass "install creates app dir and bin link"
 
 [ -L "$H1/.local/bin/gs-transcriptor" ] && [ -x "$H1/.local/share/gs-transcriptor/app/bin/gs-transcriptor" ] || fail "gs-transcriptor is not installed"
@@ -221,5 +298,242 @@ fi
 [ -f "$H5/.config/other/keep" ] || fail "uninstall removed unrelated config"
 assert_contains "$out" "clave de acceso" "uninstall mentions the access key"
 pass "--uninstall --purge removes everything it created and nothing else"
+
+# --- T2: Electron via npm at install (S4) -----------------------------------
+H=$(new_home t2-node-missing)
+MP=$(min_path node-missing)
+set +e
+HOME="$H" PATH="$MP:$H/.local/bin" GS_TRANSCRIPTOR_SOURCE="$ROOT" GS_TRANSCRIPTOR_SKIP_NPM=0 \
+	"$SH" "$ROOT/install.sh" >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "install without node should fail"
+assert_eq "$(cat "$TMP_ROOT/err")" "gs-transcriptor: error: falta Node.js 18 o superior; instalalo y volvé a correr install.sh" "missing node error"
+[ -x "$H/.local/share/gs-transcriptor/app/bin/gs-transcriptor" ] || fail "CLI files missing after node failure"
+[ -L "$H/.local/bin/gs-transcriptor" ] || fail "bin link missing after node failure"
+[ ! -e "$H/.local/share/applications/gs-transcriptor.desktop" ] || fail "menu entry created despite node failure"
+pass "missing Node fails with exact Spanish error and leaves the CLI installed"
+
+H=$(new_home t2-node-old)
+MP=$(min_path node-old)
+node_stub "$MP" v16.20.2
+npm_stub "$MP"
+: >"$H/stub.log"
+set +e
+HOME="$H" PATH="$MP:$H/.local/bin" STUB_LOG="$H/stub.log" GS_TRANSCRIPTOR_SOURCE="$ROOT" GS_TRANSCRIPTOR_SKIP_NPM=0 \
+	"$SH" "$ROOT/install.sh" >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "install with old node should fail"
+assert_eq "$(cat "$TMP_ROOT/err")" "gs-transcriptor: error: necesitás Node.js 18 o superior (tenés v16.20.2); actualizá Node.js y volvé a correr install.sh" "old node error"
+[ -x "$H/.local/share/gs-transcriptor/app/bin/gs-transcriptor" ] || fail "CLI files missing after old node failure"
+[ -L "$H/.local/bin/gs-transcriptor" ] || fail "bin link missing after old node failure"
+case "$(cat "$H/stub.log" 2>/dev/null || true)" in
+	*npm*) fail "npm ran with old node" ;;
+esac
+pass "old Node (<18) fails with exact Spanish error before npm"
+
+H=$(new_home t2-npm-missing)
+MP=$(min_path npm-missing)
+node_stub "$MP" v20.11.0
+set +e
+HOME="$H" PATH="$MP:$H/.local/bin" GS_TRANSCRIPTOR_SOURCE="$ROOT" GS_TRANSCRIPTOR_SKIP_NPM=0 \
+	"$SH" "$ROOT/install.sh" >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "install without npm should fail"
+assert_eq "$(cat "$TMP_ROOT/err")" "gs-transcriptor: error: falta npm (viene con Node.js 18 o superior); instalá Node.js con npm y volvé a correr install.sh" "missing npm error"
+[ -x "$H/.local/share/gs-transcriptor/app/bin/gs-transcriptor" ] && [ -L "$H/.local/bin/gs-transcriptor" ] || fail "CLI missing after npm failure"
+pass "missing npm fails with exact Spanish error and keeps the CLI"
+
+H=$(new_home t2-npm-ci)
+MP=$(min_path npm-ci)
+node_stub "$MP" v20.11.0
+npm_stub "$MP"
+udd_stub "$MP"
+: >"$H/stub.log"
+HOME="$H" PATH="$MP:$H/.local/bin" STUB_LOG="$H/stub.log" GS_TRANSCRIPTOR_SOURCE="$ROOT" GS_TRANSCRIPTOR_SKIP_NPM=0 \
+	"$SH" "$ROOT/install.sh" >"$TMP_ROOT/out" 2>"$TMP_ROOT/err" || fail "npm ci install failed: $(cat "$TMP_ROOT/err")"
+[ ! -s "$TMP_ROOT/err" ] || fail "npm install wrote to stderr: $(cat "$TMP_ROOT/err")"
+case "$(cat "$TMP_ROOT/out")" in
+	*"npm noise"*) fail "npm install was not quiet: $(cat "$TMP_ROOT/out")" ;;
+esac
+assert_file_contains "$H/stub.log" "npm cwd=$H/.local/share/gs-transcriptor/app/desktop args=ci --no-audit --no-fund" "npm ci args and cwd"
+[ ! -e "$H/.local/share/gs-transcriptor/app/desktop/node_modules" ] || fail "repo desktop/node_modules was copied into the install"
+pass "npm ci runs in the installed desktop dir with --no-audit --no-fund and quiet output"
+
+SRC="$TMP_ROOT/src-nolock"
+mkdir -p "$SRC/bin" "$SRC/lib" "$SRC/desktop"
+cp "$ROOT/install.sh" "$SRC/install.sh"
+cp -R "$ROOT/bin/." "$SRC/bin/"
+cp -R "$ROOT/lib/." "$SRC/lib/"
+cp "$ROOT/desktop/package.json" "$SRC/desktop/package.json"
+H=$(new_home t2-npm-install)
+MP=$(min_path npm-install)
+node_stub "$MP" v20.11.0
+npm_stub "$MP"
+udd_stub "$MP"
+: >"$H/stub.log"
+HOME="$H" PATH="$MP:$H/.local/bin" STUB_LOG="$H/stub.log" GS_TRANSCRIPTOR_SOURCE="$SRC" GS_TRANSCRIPTOR_SKIP_NPM=0 \
+	"$SH" "$ROOT/install.sh" >"$TMP_ROOT/out" 2>"$TMP_ROOT/err" || fail "npm install without lockfile failed: $(cat "$TMP_ROOT/err")"
+assert_file_contains "$H/stub.log" "npm cwd=$H/.local/share/gs-transcriptor/app/desktop args=install --no-audit --no-fund" "npm install without lockfile"
+pass "installer uses npm install when there is no package-lock.json"
+
+H=$(new_home t2-skip-npm)
+MP=$(min_path skip-npm)
+HOME="$H" PATH="$MP:$H/.local/bin" GS_TRANSCRIPTOR_SOURCE="$ROOT" GS_TRANSCRIPTOR_SKIP_NPM=1 \
+	"$SH" "$ROOT/install.sh" >"$TMP_ROOT/out" 2>"$TMP_ROOT/err" || fail "install with GS_TRANSCRIPTOR_SKIP_NPM=1 failed: $(cat "$TMP_ROOT/err")"
+[ -x "$H/.local/share/gs-transcriptor/app/bin/gs-transcriptor" ] || fail "skip-npm install missing CLI"
+[ -f "$H/.local/share/applications/gs-transcriptor.desktop" ] || fail "skip-npm install missing menu entry"
+[ ! -e "$H/.local/share/gs-transcriptor/app/desktop/node_modules" ] || fail "skip-npm install had node_modules"
+pass "GS_TRANSCRIPTOR_SKIP_NPM=1 skips the Node/npm check and install"
+
+H=$(new_home t2-update-npm)
+MP=$(min_path update-npm)
+node_stub "$MP" v20.11.0
+npm_stub "$MP"
+udd_stub "$MP"
+: >"$H/stub.log"
+HOME="$H" PATH="$MP:$H/.local/bin" STUB_LOG="$H/stub.log" GS_TRANSCRIPTOR_SOURCE="$ROOT" GS_TRANSCRIPTOR_SKIP_NPM=0 \
+	"$SH" "$ROOT/install.sh" >/dev/null 2>"$TMP_ROOT/err" || fail "update-npm initial install failed"
+: >"$H/stub.log"
+HOME="$H" PATH="$MP:$H/.local/bin" STUB_LOG="$H/stub.log" GS_TRANSCRIPTOR_SKIP_NPM=0 \
+	"$H/.local/bin/gs-transcriptor" --update >"$TMP_ROOT/out" 2>"$TMP_ROOT/err" || fail "update with npm failed: $(cat "$TMP_ROOT/err")"
+assert_contains "$(cat "$TMP_ROOT/out")" "actualizado" "update output with npm"
+assert_file_contains "$H/stub.log" "npm cwd=$H/.local/share/gs-transcriptor/app/desktop args=ci --no-audit --no-fund" "--update runs npm ci"
+pass "--update runs the npm install again"
+
+# --- T2: menu entry and icon (S5) -------------------------------------------
+H=$(new_home t2-menu-linux)
+MP=$(min_path menu-linux)
+udd_stub "$MP"
+: >"$H/stub.log"
+HOME="$H" XDG_DATA_HOME="$H/custom-data" PATH="$MP:$H/.local/bin" STUB_LOG="$H/stub.log" \
+	GS_TRANSCRIPTOR_SOURCE="$ROOT" GS_TRANSCRIPTOR_SKIP_NPM=1 \
+	"$SH" "$ROOT/install.sh" >/dev/null 2>"$TMP_ROOT/err" || fail "menu-linux install failed: $(cat "$TMP_ROOT/err")"
+DESK="$H/custom-data/applications/gs-transcriptor.desktop"
+[ -f "$DESK" ] || fail "install did not write $DESK"
+[ ! -e "$H/.local/share/applications/gs-transcriptor.desktop" ] || fail "install ignored XDG_DATA_HOME"
+assert_file_line "$DESK" "# gs-transcriptor-managed" "desktop marker"
+assert_file_line "$DESK" "[Desktop Entry]" "desktop section"
+assert_file_line "$DESK" "Name=GS Transcriptor" "desktop name"
+assert_file_line "$DESK" "Exec=env GS_TRANSCRIPTOR_LAUNCHER=menu \"$H/.local/bin/gs-transcriptor\"" "desktop exec"
+assert_file_line "$DESK" "Icon=$H/.local/share/gs-transcriptor/app/desktop/assets/gs-transcriptor.png" "desktop icon"
+assert_file_line "$DESK" "Terminal=false" "desktop Terminal"
+assert_file_line "$DESK" "Categories=AudioVideo;Utility;" "desktop categories"
+[ -f "$H/.local/share/gs-transcriptor/app/desktop/assets/gs-transcriptor.png" ] || fail "icon PNG not installed"
+assert_file_contains "$H/stub.log" "update-desktop-database $H/custom-data/applications" "update-desktop-database called"
+pass "Linux .desktop entry respects XDG_DATA_HOME, has icon, and refreshes the database"
+
+H=$(new_home t2-menu-macos)
+MP=$(min_path menu-macos)
+HOME="$H" PATH="$MP:$H/.local/bin" STUB_OS=Darwin GS_TRANSCRIPTOR_SOURCE="$ROOT" GS_TRANSCRIPTOR_SKIP_NPM=1 \
+	"$SH" "$ROOT/install.sh" >/dev/null 2>"$TMP_ROOT/err" || fail "menu-macos install failed: $(cat "$TMP_ROOT/err")"
+APP="$H/Applications/GS Transcriptor.app"
+[ -f "$APP/Contents/Info.plist" ] || fail "macOS bundle missing Info.plist"
+[ -x "$APP/Contents/MacOS/gs-transcriptor" ] || fail "macOS bundle launcher missing or not executable"
+assert_file_contains "$APP/Contents/Info.plist" "<string>GS Transcriptor</string>" "macOS Info.plist name"
+assert_file_contains "$APP/Contents/MacOS/gs-transcriptor" "GS_TRANSCRIPTOR_LAUNCHER=menu" "macOS launcher marker"
+assert_file_contains "$APP/Contents/MacOS/gs-transcriptor" "exec $H/.local/bin/gs-transcriptor \"\$@\"" "macOS launcher execs the bin link"
+[ ! -e "$H/.local/share/applications/gs-transcriptor.desktop" ] || fail "macOS install created a Linux .desktop"
+pass "macOS creates ~/Applications/GS Transcriptor.app with Info.plist and launcher"
+
+# --- T2: uninstall removes only our menu entries ----------------------------
+H=$(new_home t2-uninstall-menu)
+MP=$(min_path uninstall-menu)
+udd_stub "$MP"
+: >"$H/stub.log"
+HOME="$H" PATH="$MP:$H/.local/bin" STUB_LOG="$H/stub.log" GS_TRANSCRIPTOR_SOURCE="$ROOT" GS_TRANSCRIPTOR_SKIP_NPM=1 \
+	"$SH" "$ROOT/install.sh" >/dev/null 2>"$TMP_ROOT/err" || fail "uninstall-menu install failed"
+mkdir -p "$H/.local/share/applications"
+printf '[Desktop Entry]\nName=Other\n' >"$H/.local/share/applications/other.desktop"
+HOME="$H" PATH="$MP:$H/.local/bin" STUB_LOG="$H/stub.log" \
+	"$H/.local/bin/gs-transcriptor" --uninstall >"$TMP_ROOT/out" 2>"$TMP_ROOT/err" || fail "uninstall-menu failed: $(cat "$TMP_ROOT/err")"
+[ ! -e "$H/.local/share/applications/gs-transcriptor.desktop" ] || fail "uninstall left our .desktop"
+[ -f "$H/.local/share/applications/other.desktop" ] || fail "uninstall removed another .desktop"
+assert_file_contains "$H/stub.log" "update-desktop-database $H/.local/share/applications" "uninstall refreshes desktop database"
+pass "Linux uninstall removes only our .desktop entry"
+
+H=$(new_home t2-uninstall-foreign)
+MP=$(min_path uninstall-foreign)
+udd_stub "$MP"
+HOME="$H" PATH="$MP:$H/.local/bin" STUB_LOG="$H/stub.log" GS_TRANSCRIPTOR_SOURCE="$ROOT" GS_TRANSCRIPTOR_SKIP_NPM=1 \
+	"$SH" "$ROOT/install.sh" >/dev/null 2>"$TMP_ROOT/err" || fail "uninstall-foreign install failed"
+printf '[Desktop Entry]\nName=User File\n' >"$H/.local/share/applications/gs-transcriptor.desktop"
+HOME="$H" PATH="$MP:$H/.local/bin" STUB_LOG="$H/stub.log" \
+	"$H/.local/bin/gs-transcriptor" --uninstall >"$TMP_ROOT/out" 2>"$TMP_ROOT/err" || fail "uninstall-foreign failed"
+assert_file_line "$H/.local/share/applications/gs-transcriptor.desktop" "Name=User File" "foreign .desktop kept"
+assert_contains "$(cat "$TMP_ROOT/err")" "dejo" "uninstall warns about a foreign .desktop"
+pass "uninstall never removes a .desktop file that is not ours"
+
+H=$(new_home t2-uninstall-mac)
+MP=$(min_path uninstall-mac)
+HOME="$H" PATH="$MP:$H/.local/bin" STUB_OS=Darwin GS_TRANSCRIPTOR_SOURCE="$ROOT" GS_TRANSCRIPTOR_SKIP_NPM=1 \
+	"$SH" "$ROOT/install.sh" >/dev/null 2>"$TMP_ROOT/err" || fail "uninstall-mac install failed"
+mkdir -p "$H/Applications/Other.app/Contents"
+printf 'keep\n' >"$H/Applications/Other.app/Contents/keep"
+HOME="$H" PATH="$MP:$H/.local/bin" STUB_OS=Darwin \
+	"$H/.local/bin/gs-transcriptor" --uninstall >"$TMP_ROOT/out" 2>"$TMP_ROOT/err" || fail "uninstall-mac failed"
+[ ! -e "$H/Applications/GS Transcriptor.app" ] || fail "macOS uninstall left our bundle"
+[ -f "$H/Applications/Other.app/Contents/keep" ] || fail "macOS uninstall removed another app"
+pass "macOS uninstall removes only our app bundle"
+
+# --- T2: first run from the menu opens a terminal (S5) ----------------------
+H=$(new_home t2-menu-first-run)
+MP=$(min_path menu-first-run)
+HOME="$H" PATH="$MP:$H/.local/bin" GS_TRANSCRIPTOR_SOURCE="$ROOT" GS_TRANSCRIPTOR_SKIP_NPM=1 \
+	"$SH" "$ROOT/install.sh" >/dev/null 2>"$TMP_ROOT/err" || fail "menu-first-run install failed"
+terminal_stub "$MP" x-terminal-emulator
+terminal_stub "$MP" gnome-terminal
+: >"$H/term.log"
+HOME="$H" PATH="$MP:$H/.local/bin" STUB_TERM_LOG="$H/term.log" STUB_TERM_NAME=x-terminal-emulator GS_TRANSCRIPTOR_LAUNCHER=menu \
+	"$H/.local/bin/gs-transcriptor" </dev/null >"$TMP_ROOT/out" 2>"$TMP_ROOT/err" || fail "menu first run failed: $(cat "$TMP_ROOT/err")"
+assert_file_line "$H/term.log" "x-terminal-emulator -e $H/.local/bin/gs-transcriptor" "first-run terminal command"
+[ ! -e "$H/.config/gs-transcriptor" ] || fail "menu first run created config before asking"
+pass "menu first run with no TTY opens the first available terminal running gs-transcriptor"
+
+H=$(new_home t2-menu-first-run-gnome)
+MP=$(min_path menu-first-run-gnome)
+HOME="$H" PATH="$MP:$H/.local/bin" GS_TRANSCRIPTOR_SOURCE="$ROOT" GS_TRANSCRIPTOR_SKIP_NPM=1 \
+	"$SH" "$ROOT/install.sh" >/dev/null 2>"$TMP_ROOT/err" || fail "menu-first-run-gnome install failed"
+terminal_stub "$MP" gnome-terminal
+: >"$H/term.log"
+HOME="$H" PATH="$MP:$H/.local/bin" STUB_TERM_LOG="$H/term.log" STUB_TERM_NAME=gnome-terminal GS_TRANSCRIPTOR_LAUNCHER=menu \
+	"$H/.local/bin/gs-transcriptor" </dev/null >"$TMP_ROOT/out" 2>"$TMP_ROOT/err" || fail "menu first run with gnome-terminal failed"
+assert_file_line "$H/term.log" "gnome-terminal -- $H/.local/bin/gs-transcriptor" "gnome-terminal fallback"
+pass "menu first run falls back to gnome-terminal -- when x-terminal-emulator is absent"
+
+H=$(new_home t2-menu-first-run-notify)
+MP=$(min_path menu-first-run-notify)
+HOME="$H" PATH="$MP:$H/.local/bin" GS_TRANSCRIPTOR_SOURCE="$ROOT" GS_TRANSCRIPTOR_SKIP_NPM=1 \
+	"$SH" "$ROOT/install.sh" >/dev/null 2>"$TMP_ROOT/err" || fail "notify install failed"
+notify_stub "$MP" notify-send
+: >"$H/notify.log"
+set +e
+HOME="$H" PATH="$MP:$H/.local/bin" STUB_NOTIFY_LOG="$H/notify.log" GS_TRANSCRIPTOR_LAUNCHER=menu \
+	"$H/.local/bin/gs-transcriptor" </dev/null >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "menu first run without terminal should fail"
+assert_eq "$(cat "$TMP_ROOT/err")" "gs-transcriptor: error: no hay configuración guardada; corré gs-transcriptor --reconfigure con las opciones" "menu no-terminal error"
+assert_file_contains "$H/notify.log" "no hay configuración guardada" "notify-send shows error"
+pass "menu first run without a terminal shows the Spanish error via notify-send"
+
+H=$(new_home t2-menu-first-run-zenity)
+MP=$(min_path menu-first-run-zenity)
+HOME="$H" PATH="$MP:$H/.local/bin" GS_TRANSCRIPTOR_SOURCE="$ROOT" GS_TRANSCRIPTOR_SKIP_NPM=1 \
+	"$SH" "$ROOT/install.sh" >/dev/null 2>"$TMP_ROOT/err" || fail "zenity install failed"
+notify_stub "$MP" zenity
+: >"$H/zenity.log"
+set +e
+HOME="$H" PATH="$MP:$H/.local/bin" STUB_NOTIFY_LOG="$H/zenity.log" GS_TRANSCRIPTOR_LAUNCHER=menu \
+	"$H/.local/bin/gs-transcriptor" </dev/null >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "menu first run without terminal (zenity) should fail"
+assert_eq "$(cat "$TMP_ROOT/err")" "gs-transcriptor: error: no hay configuración guardada; corré gs-transcriptor --reconfigure con las opciones" "menu zenity error"
+assert_file_contains "$H/zenity.log" "--error" "zenity used when notify-send absent"
+assert_file_contains "$H/zenity.log" "no hay configuración guardada" "zenity shows error"
+pass "menu first run without notify-send uses zenity"
 
 printf 'all tests passed\n'

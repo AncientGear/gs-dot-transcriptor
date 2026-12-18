@@ -25,7 +25,7 @@ done
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd)
 ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 
-for gs_lib in common daemon docker; do
+for gs_lib in common daemon docker electron menu; do
 	if [ ! -r "$ROOT/lib/gs-transcriptor/$gs_lib.sh" ]; then
 		printf 'gs-transcriptor: error: falta %s\n' "$ROOT/lib/gs-transcriptor/$gs_lib.sh" >&2
 		exit 1
@@ -361,6 +361,9 @@ launch_daemon() {
 gs_docker_stop_backend() {
 	[ "${gs_docker_stopped:-1}" -eq 0 ] || return 0
 	gs_docker_stopped=1
+	if [ "${GS_DOCKER_STARTED:-0}" -ne 1 ]; then
+		return 0
+	fi
 	docker_stop_attached
 }
 
@@ -416,11 +419,18 @@ launch_mode() {
 cmd_launch() {
 	[ $# -eq 0 ] || err_unexpected "$1"
 	if [ ! -f "$GS_TRANSCRIPTOR_INSTALL_ENV" ]; then
-		if [ ! -t 0 ]; then
+		if [ -t 0 ]; then
+			cmd_configure
+		elif [ "${GS_TRANSCRIPTOR_LAUNCHER:-}" = "menu" ]; then
+			if ! menu_first_run_launch; then
+				menu_show_first_run_error
+				exit 1
+			fi
+			exit 0
+		else
 			printf 'gs-transcriptor: error: no hay configuración guardada; corré gs-transcriptor --reconfigure con las opciones\n' >&2
 			exit 1
 		fi
-		cmd_configure
 	fi
 	require_config
 	launch_mode
@@ -432,6 +442,12 @@ cmd_update() {
 		printf 'gs-transcriptor: actualizando con git en %s\n' "$GS_TRANSCRIPTOR_APP_DIR"
 		if ! git -C "$GS_TRANSCRIPTOR_APP_DIR" pull --ff-only; then
 			printf 'gs-transcriptor: error: no pude actualizar con git pull --ff-only\n' >&2
+			exit 1
+		fi
+		if ! desktop_install_electron; then
+			exit 1
+		fi
+		if ! menu_install; then
 			exit 1
 		fi
 	elif [ -f "$GS_TRANSCRIPTOR_APP_DIR/.gs-transcriptor-source" ]; then
@@ -485,6 +501,9 @@ cmd_uninstall() {
 	fi
 	if [ "$gs_remove_failed" -eq 1 ]; then
 		printf 'gs-transcriptor: error: no se pudo quitar el modo; se conservan la app y sus archivos para reintentar\n' >&2
+		exit 1
+	fi
+	if ! menu_remove; then
 		exit 1
 	fi
 

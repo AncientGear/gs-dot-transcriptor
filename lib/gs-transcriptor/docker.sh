@@ -250,6 +250,12 @@ docker_show_ui() {
 	fi
 }
 
+docker_service_running() {
+	[ -f "$DOCKER_COMPOSE_FILE" ] || return 1
+	docker_ps_out=$(docker_compose ps --status running --services 2>/dev/null || true)
+	[ -n "$docker_ps_out" ]
+}
+
 docker_start() {
 	docker_require || return 1
 	if ! command -v curl >/dev/null 2>&1; then
@@ -262,6 +268,15 @@ docker_start() {
 	fi
 	docker_prepare_config_dir || return 1
 	docker_write_compose "$docker_gpu_cfg" || return 1
+	GS_DOCKER_STARTED=0
+	if docker_service_running; then
+		# A previous launch already owns the stack: attach to it and leave it
+		# running when this invocation exits (its Electron gets the single-instance
+		# lock and shows the existing app).
+		docker_wait_health || return 1
+		docker_show_ui
+		return 0
+	fi
 	if ! docker_compose pull; then
 		printf 'gs-transcriptor: error: no pude descargar la imagen %s\n' "$(docker_image_ref "$docker_gpu_cfg")" >&2
 		return 1
@@ -270,6 +285,7 @@ docker_start() {
 		printf 'gs-transcriptor: error: no pude levantar el contenedor\n' >&2
 		return 1
 	fi
+	GS_DOCKER_STARTED=1
 	docker_wait_health || return 1
 	docker_show_ui
 }
