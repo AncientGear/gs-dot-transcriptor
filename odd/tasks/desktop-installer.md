@@ -34,7 +34,7 @@ odd/tasks/installable.md (v0.2.0, main @ cabf92d).
 | :-- | :-- | :-- | :-- |
 | T1 | S2, S6 | writer: bare-command flow (config detection, wizard, --reconfigure/--uninstall/--update), backend tied to the app's lifetime (daemon spawned by Electron with the venv; Docker up before / down after), tests | — |
 | T2 | S4, S5 | writer after T1: Electron via npm at install, menu entry + icon (Linux .desktop, macOS ~/Applications), uninstall cleanup, tests | — |
-| T3 | S3 | writer parallel with T1: macOS system-audio capture in the desktop app (research first) | — |
+| T3 | S3 | writer parallel with T1: macOS system-audio capture in the desktop app (research first) | f8b9e9e |
 | T4 | S1–S6 | inline: README, end-to-end on this Linux machine, release | — |
 
 ## Log
@@ -47,3 +47,11 @@ odd/tasks/installable.md (v0.2.0, main @ cabf92d).
 - **L3** (parent decisions): keep `--update`, `--help`, `--version` (the install line is otherwise the only way to
   update); daemon mode reuses the desktop app's own spawn mode (desktop/lib/daemon.js already spawns and stops the
   daemon with `GS_DOT_PYTHON`), so the systemd/launchd service is no longer needed for the bare command.
+- **L5** (T3, f8b9e9e): Electron 45.6.1 research — macOS 13+ minimum (ScreenCaptureKit; older needs a kext/virtual
+  device); 14.2+ uses CoreAudio Tap gated by the TCC «System Audio Recording» permission, and a missing/denied permission
+  yields an `ended` audio track with no error; `useSystemPicker` (macOS 15+) bypasses the JS handler; open issue
+  electron/electron#52738 reports custom-handler loopback (`useSystemPicker:false`) can stay `ended` without a TCC
+  prompt. Implemented desktop/lib/display-media.js policy + darwin loopback in desktop/main.js (same verified origin +
+  fresh key, `useSystemPicker:false`), web/app.js display-media path on macOS with a Spanish permission/version message,
+  desktop/README.md docs. desktop tests 45/45 (7 new, RED first). NOT verified on a Mac (this machine is Linux); if
+  #52738 hits, the fix needs a newer Electron or a decision to use the native picker.
