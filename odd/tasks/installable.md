@@ -42,7 +42,7 @@ the browser. Builds on main @ 89095fd.
 | T1 | S2, S3, S6, S7 | writer: `install.sh` + `gs-dot` CLI skeleton (config file, setup wizard + flags, status/update/uninstall, mode dispatch), shell tests | 1027487, 0cdfea0 |
 | T2 | S4, S6 | writer after T1: daemon mode (venv/CUDA detection, systemd user unit / launchd agent, start/stop/logs/status, UI URL) | 458233f |
 | T3 | S4, S5, S6 | writer after T1, parallel with T2: docker mode on the GHCR image (compose, GPU profile) + GHCR publish workflow | b360c4b |
-| T5 | S8, S7 | writer: rename the command and everything the installer owns to `gs-transcriptor` (clean cut), tests, README | — |
+| T5 | S8, S7 | writer: rename the command and everything the installer owns to `gs-transcriptor` (clean cut), tests, README | 8dcbe7c |
 | T4 | S1–S7 | inline: README install section, end-to-end check on this machine | ff1b5e6 |
 
 ## Log
@@ -140,3 +140,33 @@ the browser. Builds on main @ 89095fd.
 - **L9** (user, verbatim): "vamos a cambiar el comando de gs-dot a gs-transcriptor o algun comando que haga relacionado a
   transcriptor" — decisions: name "gs-transcriptor (recomendado)"; scope "Solo el comando y lo que se instala
   (recomendado)"; compatibility "Corte limpio". Context: v0.1.0 (commit 66bd625) was released with `gs-dot`.
+- **L10** (T5): clean-cut rename to `gs-transcriptor` (S8) preserving S7. `git mv bin/gs-dot bin/gs-transcriptor` and
+  `git mv lib/gs-dot lib/gs-transcriptor`; every user-facing message, help, usage, error prefix and `--version` now says
+  `gs-transcriptor`; installer-owned names are `~/.local/share/gs-transcriptor` (app/venv/logs/run/compose,
+  `.gs-transcriptor-source`, `.gs-transcriptor-deps`), `~/.local/bin/gs-transcriptor`, `~/.config/gs-transcriptor`
+  (`install.env`, `daemon.env`, docker bind `.../docker`), `gs-transcriptor.service`,
+  `~/Library/LaunchAgents/com.ancientgear.gs-transcriptor.plist` / label `com.ancientgear.gs-transcriptor`, compose
+  project/service `gs-transcriptor`, init service `gs-transcriptor-init`, named volume `gs-transcriptor-home`, and
+  installer env vars `GS_TRANSCRIPTOR_{HOME,BIN_DIR,REPO,REF,SOURCE,IMAGE,HEALTH_TIMEOUT}` (internal
+  `GS_TRANSCRIPTOR_*`/`gs_transcriptor_*` names updated too). Unchanged: daemon data dir `~/.config/gs-dot` (token,
+  `settings.json`) — `daemon.env` writes `GS_DOT_CONFIG_DIR=$XDG_CONFIG_HOME/gs-dot` while living in
+  `$XDG_CONFIG_HOME/gs-transcriptor/daemon.env`, and daemon-mode UI output prints/reads `.../gs-dot/token`; docker bind
+  dir is `.../gs-transcriptor/docker` with target `/home/app/.config/gs-dot` and UI output prints
+  `.../gs-transcriptor/docker/token`; image `ghcr.io/ancientgear/gs-dot`; `GS_DOT_HOST/PORT/CONFIG_DIR/ALLOWED_ORIGINS`
+  and other backend env vars; `scripts/gs-dot.sh`, backend, desktop, web. `uninstall --purge` removes the installer dir
+  `~/.config/gs-transcriptor` (including the docker bind/key dir in docker mode) and, in daemon mode, the daemon data
+  dir `~/.config/gs-dot` with a message saying the access key lived there; docker mode leaves the unrelated host
+  `~/.config/gs-dot` alone; non-purge keeps both and names the actual key dir; a failed mode removal keeps both and the
+  app. README «Instalación» updated to the new command, paths, services, variables and split config/daemon data dirs
+  (other sections untouched). Tests updated in all four suites (temp dirs `mktemp -d -t` only) plus one test that
+  `gs-transcriptor` is installed and no `gs-dot` bin link/dir is created (`tests/cli/run.sh`) and one that daemon.env's
+  `GS_DOT_CONFIG_DIR` is `$H/.config/gs-dot` (`tests/cli/daemon.sh`). Verification: `dash tests/cli/run.sh` 13 checks /
+  exit 0; `dash tests/cli/daemon.sh` 27 / exit 0; `dash tests/cli/docker.sh` 12 / exit 0; `dash
+  tests/cli/installable-regression.sh` 10 / exit 0; `dash -n`/`sh -n` syntax checks pass; `git diff --check` exit 0. `grep
+  -rn "gs-dot" install.sh bin lib tests/cli` survivors: repo URL in install.sh:4/18 and bin/gs-transcriptor:372;
+  daemon data dir in lib/gs-transcriptor/common.sh:11-12 and docker bind target lib/gs-transcriptor/docker.sh:201; image
+  `ghcr.io/ancientgear/gs-dot` in docker.sh:13 and docker tests:200-201,299,314-315,331-332; `GS_DOT_HOST/PORT` and
+  `GS_DOT_CONFIG_DIR` daemon env literals in daemon.sh:130-131,143; `GS_DOT_ALLOWED_ORIGINS` in docker.sh:134,184;
+  daemon-dir token/env assertions in tests (run.sh negative no-link checks 64-66, daemon token/GS_DOT_CONFIG_DIR tests,
+  docker bind-target test, installable-regression daemon token). No live daemon, containers, user `~/.config/gs-dot` or
+  units touched; no commit made (T5 pending parent commit).
