@@ -55,4 +55,26 @@ function permissionDecision({ permission, details, requestingUrl, trusted, baseU
   return { allowed: true, reason: 'ok' };
 }
 
-module.exports = { MEDIA_PERMISSIONS, mediaTypes, permissionDecision, requestsCamera, sameOrigin };
+// Sync check: on macOS 15+ the native system picker skips the display-media
+// handler, so force media grants through the request handler's fresh proof.
+function permissionCheckDecision(options) {
+  const decision = permissionDecision(options);
+  if (!decision.allowed || !options.requireFreshProof || !MEDIA_PERMISSIONS.has(options.permission)) return decision;
+  return { allowed: false, reason: 'prueba fresca de la clave requerida' };
+}
+
+// Async request grant: kind/origin policy plus a fresh key proof on every grant.
+async function permissionGrant({ permission, details, requestingUrl, baseUrl, verifyProof }) {
+  const decision = permissionDecision({ permission, details, requestingUrl, trusted: true, baseUrl });
+  if (!decision.allowed) return decision;
+  try {
+    const proof = await verifyProof(`permiso ${permission}`);
+    return { allowed: Boolean(proof && proof.ok), reason: (proof && proof.reason) || 'prueba de clave fallida' };
+  } catch (err) {
+    return { allowed: false, reason: String(err.message || err) };
+  }
+}
+
+module.exports = {
+  MEDIA_PERMISSIONS, mediaTypes, permissionCheckDecision, permissionDecision, permissionGrant, requestsCamera, sameOrigin,
+};

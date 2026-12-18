@@ -20,7 +20,7 @@ const path = require('node:path');
 const { Daemon } = require('./lib/daemon');
 const { DEFAULT_SHORTCUT, loadSettings, loadWindowState, normalizeDaemonUrl, saveWindowState } = require('./lib/store');
 const { defaultTokenFile, expandHome, readToken, redactToken, sameOrigin } = require('./lib/auth');
-const { permissionDecision } = require('./lib/permissions');
+const { permissionCheckDecision, permissionGrant } = require('./lib/permissions');
 const { displayAudioForRequest, displayMediaPolicy } = require('./lib/display-media');
 const { createTrayIcon } = require('./lib/icon');
 const { isShown, minimizeToDock, onRestored, revealWindow } = require('./lib/window');
@@ -32,7 +32,7 @@ const PORT = Number(process.env.GS_DOT_PORT || 4318);
 const SELFTEST = process.env.GS_DOT_SELFTEST === '1';
 const TRANSPARENT = process.env.GS_DOT_TRANSPARENT === '1';
 // System-audio capture differs per platform (see lib/display-media.js and
-// README.md): Windows and macOS 13+ grant Electron's display-media loopback
+// README.md): Windows and macOS 13-14 grant Electron's display-media loopback
 // (macOS 14.2+ uses CoreAudio Tap and its TCC permission); on Linux the shell
 // provides a PipeWire virtual source instead (lib/system-audio.js).
 const SYSTEM_VERSION = (() => {
@@ -47,6 +47,8 @@ const DISPLAY_MEDIA_POLICY = displayMediaPolicy(process.platform, SYSTEM_VERSION
 });
 const LOOPBACK_AUDIO = DISPLAY_MEDIA_POLICY.loopback;
 const PANEL_URL_SUFFIX = '/?shell=desktop';
+const MACOS_VERSION_PARAM =
+  process.platform === 'darwin' && SYSTEM_VERSION ? `&macos=${encodeURIComponent(SYSTEM_VERSION)}` : '';
 
 // Every line goes through redactToken: no log line may ever carry the access key (R3-002).
 const log = (...args) => console.log('[gs-dot]', ...args.map((a) => (typeof a === 'string' ? redactToken(a) : a)));
@@ -236,20 +238,12 @@ function configureSession(daemon) {
 
   ses.setPermissionRequestHandler((webContents, permission, callback, details) => {
     const requestingUrl = details?.requestingUrl || details?.securityOrigin || webContents?.getURL() || '';
-    // Kind/origin are checked here; trust is never taken from the cache for a grant:
-    // a fresh proof below decides it, so a transient failure does not block media forever.
-    const decision = permissionDecision({ permission, details, requestingUrl, trusted: true, baseUrl });
-    if (!decision.allowed) {
-      log(`permiso denegado: ${permission} (${decision.reason})`);
-      callback(false);
-      return;
-    }
-    // A grant always re-verifies with a fresh nonce, never on the cached proof.
-    verifyAccess(`permiso ${permission}`)
-      .then((proof) => {
-        const allowed = proof.ok; // combined: key proof AND local defence
-        if (!allowed) log(`permiso denegado: ${permission} (${proof.reason})`);
-        callback(allowed);
+    // Kind/origin are checked here and every allowed grant takes a fresh proof
+    // (never the cached check), so a transient failure does not block media forever.
+    permissionGrant({ permission, details, requestingUrl, baseUrl, verifyProof: verifyAccess })
+      .then((decision) => {
+        if (!decision.allowed) log(`permiso denegado: ${permission} (${decision.reason})`);
+        callback(decision.allowed);
       })
       .catch((err) => {
         log(`permiso denegado: ${permission} (${err.message})`);
@@ -259,19 +253,22 @@ function configureSession(daemon) {
 
   ses.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
     // Electron calls this synchronously: it can only consult the last proof.
-    const decision = permissionDecision({
+    // On macOS 15+ the system picker skips the display-media handler, so force
+    // media grants through the request handler and its fresh proof.
+    const decision = permissionCheckDecision({
       permission,
       details,
       requestingUrl: requestingOrigin,
       trusted: daemon.isTrusted(),
       baseUrl,
+      requireFreshProof: DISPLAY_MEDIA_POLICY.useSystemPicker,
     });
     return decision.allowed;
   });
 
-  // getDisplayMedia inside Electron has no picker: we answer with the primary
-  // screen. Audio loopback is granted on Windows and macOS 13+ (see
-  // lib/display-media.js); on Linux the PipeWire source is used instead.
+  // getDisplayMedia: macOS 15+ uses the native system picker (the handler is
+  // skipped; permission handlers enforce origin + fresh key proof). Otherwise
+  // we answer with the primary screen and loopback on Windows and macOS 13-14.
   ses.setDisplayMediaRequestHandler(async (request, callback) => {
     try {
       const origin = request.securityOrigin || request.frame?.url || '';
@@ -316,7 +313,7 @@ function configureSession(daemon) {
       log(`getDisplayMedia falló: ${err.message}`);
       callback(null);
     }
-  });
+  }, { useSystemPicker: DISPLAY_MEDIA_POLICY.useSystemPicker });
 }
 
 // ---------------------------------------------------------------- window
@@ -417,7 +414,7 @@ async function loadOverlay() {
   }
   // The key travels in the hash: the UI stores it in sessionStorage and removes
   // it from the address bar; it is never sent as part of the page request.
-  const url = `${daemon.baseUrl}${PANEL_URL_SUFFIX}#token=${encodeURIComponent(accessToken)}`;
+  const url = `${daemon.baseUrl}${PANEL_URL_SUFFIX}${MACOS_VERSION_PARAM}#token=${encodeURIComponent(accessToken)}`;
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`El panel no cargó en 30 s: ${sanitizeUrl(url)}`)), 30_000);
     win.webContents.once('did-finish-load', () => {

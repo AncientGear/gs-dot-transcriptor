@@ -182,8 +182,8 @@ archivo.
   Electron sólo puede mirar el resultado cacheado).
 - Navegación: `will-navigate` y `will-redirect` se cancelan si el destino no es el origen del daemon;
   `setWindowOpenHandler` deniega todas las ventanas (`window.open`).
-- `getDisplayMedia` no abre selector: `setDisplayMediaRequestHandler` verifica la clave y devuelve la pantalla
-  principal (el audio de la pestaña/pantalla se explica abajo).
+- `getDisplayMedia`: en macOS 15+ usa el selector nativo (el handler no se invoca; los handlers de permisos exigen
+  origen del daemon y prueba fresca de la clave); en el resto, el handler devuelve la pantalla principal.
 
 ## Contrato del preload
 
@@ -259,10 +259,10 @@ En Windows está el loopback de Electron: el handler de `getDisplayMedia` devuel
 
 ### Audio del sistema en macOS
 
-El shell usa el mismo camino que Windows: `web/app.js` pide `getDisplayMedia({ video: true, audio: true })`, descarta
-la pista de vídeo y el handler de `setDisplayMediaRequestHandler` (`desktop/main.js`, con las mismas reglas de
-seguridad: sólo el origen del daemon verificado y prueba fresca de la clave en cada concesión) devuelve la pantalla
-principal con `audio: 'loopback'`.
+En macOS 15+ `web/app.js` pide `getDisplayMedia({ video: true, audio: true })` y Electron usa el selector nativo
+(`useSystemPicker: true`), que dispara el permiso TCC y saltea el handler; la puerta de seguridad queda en los
+handlers de permisos (origen del daemon y prueba fresca de la clave en cada concesión). En macOS 13-14 el handler
+propio devuelve la pantalla principal con `audio: 'loopback'` bajo las mismas reglas.
 
 Requisitos y límites:
 
@@ -280,12 +280,10 @@ Requisitos y límites:
   `NSAudioCaptureUsageDescription` y estar autorizada; el prompt TCC puede no salir para `Electron.app`.
 - Si la pista de audio no llega o nace en estado `ended` (permiso denegado o macOS anterior a 13), el panel muestra
   un mensaje en español con la versión mínima (macOS 13.0) y la ruta de Ajustes donde habilitar el permiso.
-- `useSystemPicker` queda en `false`: el handler propio es el que verifica origen y clave en cada concesión. Límite
-  conocido de Electron 45 (issue abierto `electron/electron#52738`, reportado con Electron 43.3 / macOS 26.5): con
-  `useSystemPicker: false` el track de loopback puede crearse `ended` y no entregar muestras porque el probe TCC de
-  CoreAudio Tap sólo se dispara desde el picker nativo; con `useSystemPicker: true` (macOS 15+) el audio funciona
-  pero el handler no se invoca. Si falla en una Mac real, la salida es actualizar Electron o decidir pasar al picker
-  nativo; ver los pasos de verificación manual en el informe de la tarea.
+- **macOS 15+ (selector nativo)**: `useSystemPicker: true`; el handler no se invoca, el picker nativo pide el
+  permiso TCC y los handlers de permisos exigen origen del daemon + prueba fresca de la clave.
+- **macOS 13-14 (`useSystemPicker: false`)**: límite conocido de Electron 45 (`electron/electron#52738`): el track
+  de loopback puede nacer `ended` sin muestras porque el probe TCC de CoreAudio Tap sólo corre desde el picker nativo.
 
 ## Variables de entorno
 
@@ -327,8 +325,8 @@ privado), y termina con código 0 si todo está bien. La clave nunca aparece en 
   puede arrancarlo).
 - `getDisplayMedia` en el shell siempre comparte **la pantalla principal**; no hay selector de ventana.
 - Audio del sistema: en Linux sólo a través de la fuente virtual PipeWire (ver arriba); en Windows con loopback;
-  en macOS 13+ con loopback de `getDisplayMedia` (macOS 14.2+ vía CoreAudio Tap y su permiso TCC), no verificado en
-  una Mac real desde este repo.
+  en macOS 15+ con el selector nativo y en macOS 13-14 con loopback de `getDisplayMedia` (CoreAudio Tap y su permiso
+  TCC), no verificado en una Mac real desde este repo.
 - COOP/COEP, CORS y demás no se tocan: el panel habla con el daemon por su origen normal (`127.0.0.1`).
 - La ventana no puede navegar a otro origen ni abrir ventanas: si algo necesita un enlace externo, usá el navegador.
 - No hay empaquetado (`.deb`, `.AppImage`, instalador): es una app de desarrollo (`npm start`).

@@ -12,12 +12,15 @@
 //   * linux: no loopback from Electron; lib/system-audio.js publishes a
 //     PipeWire virtual source instead (unchanged).
 //
-// `useSystemPicker` stays false: the shell must keep its origin + fresh key
-// proof gate in the display-media handler (see main.js). Pure functions so the
-// per-platform decisions are testable without Electron.
+// macOS 15+ uses the native system picker (`useSystemPicker: true`, which
+// skips the JS display-media handler and triggers the TCC prompt); macOS 13-14
+// keeps the custom handler with loopback and the verified origin + fresh key
+// proof gate in main.js. Linux uses a PipeWire virtual source instead. Pure
+// functions so the per-platform decisions are testable without Electron.
 
 const MACOS_MIN_SYSTEM_AUDIO = '13.0';
 const MACOS_CORE_AUDIO_TAP = '14.2';
+const MACOS_SYSTEM_PICKER = '15.0';
 
 function parseVersion(value) {
   if (typeof value !== 'string') return null;
@@ -80,14 +83,17 @@ function displayMediaPolicy(platform, version = '', { forceLoopback = false } = 
   }
   if (platform === 'darwin') {
     const macos = macosSystemAudioSupport(version);
-    const loopback = macos.supported || forceLoopback === true;
+    const useSystemPicker = macos.supported && isMacVersionAtLeast(version, MACOS_SYSTEM_PICKER) === true;
+    // macOS 15+ handles display + system audio in the native picker; the custom
+    // handler is not invoked, so loopback is only offered on macOS 13-14.
+    const loopback = !useSystemPicker && (macos.supported || forceLoopback === true);
     return {
       platform,
       loopback,
       audio: loopback ? 'loopback' : null,
       pipewire: false,
-      useSystemPicker: false,
-      reason: loopback ? null : macos.reason,
+      useSystemPicker,
+      reason: useSystemPicker || loopback ? null : macos.reason,
       macos,
     };
   }

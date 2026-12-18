@@ -41,8 +41,8 @@ test('Linux keeps the PipeWire bridge and grants no display-media audio', () => 
   assert.equal(displayAudioForRequest(forced, true), 'loopback');
 });
 
-test('macOS 13 and later grants display-media loopback audio', () => {
-  for (const version of ['13.0', '13.6.1', '14.1.2', '14.2', '15.7.0', '26.5.2']) {
+test('macOS 13 and 14 use the custom handler with display-media loopback audio', () => {
+  for (const version of ['13.0', '13.6.1', '14.1.2', '14.2', '14.9']) {
     const policy = displayMediaPolicy('darwin', version);
     assert.equal(policy.loopback, true, version);
     assert.equal(policy.audio, 'loopback', version);
@@ -51,6 +51,18 @@ test('macOS 13 and later grants display-media loopback audio', () => {
     assert.equal(policy.reason, null, version);
     assert.equal(displayAudioForRequest(policy, true), 'loopback', version);
     assert.equal(displayAudioForRequest(policy, false), null, version);
+  }
+});
+
+test('macOS 15 and later use the native system picker instead of the custom handler', () => {
+  for (const version of ['15.0', '15.7.0', '26.5.2']) {
+    const policy = displayMediaPolicy('darwin', version);
+    assert.equal(policy.useSystemPicker, true, version);
+    assert.equal(policy.loopback, false, version);
+    assert.equal(policy.audio, null, version);
+    assert.equal(policy.pipewire, false, version);
+    assert.equal(policy.reason, null, version);
+    assert.equal(displayAudioForRequest(policy, true), null, version);
   }
 });
 

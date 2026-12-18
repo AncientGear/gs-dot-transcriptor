@@ -6,7 +6,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
-const { mediaTypes, permissionDecision, sameOrigin } = require('../lib/permissions');
+const { mediaTypes, permissionCheckDecision, permissionDecision, permissionGrant, sameOrigin } = require('../lib/permissions');
 
 const BASE = 'http://127.0.0.1:4318';
 const DAEMON = `${BASE}/?shell=desktop`;
@@ -121,4 +121,33 @@ test('an unverified daemon gets nothing', () => {
   });
   assert.equal(decision.allowed, false);
   assert.match(decision.reason, /verificar|verificado/);
+});
+
+test('darwin 15+ permission gate refuses display-capture outside the daemon origin', async () => {
+  let proofs = 0;
+  const denied = await permissionGrant({
+    permission: 'display-capture', requestingUrl: FOREIGN, baseUrl: BASE,
+    verifyProof: async () => { proofs += 1; return { ok: true }; },
+  });
+  assert.equal(denied.allowed, false);
+  assert.match(denied.reason, /origen/);
+  assert.equal(proofs, 0);
+});
+
+test('darwin 15+ permission gate forces a fresh key proof for every display-capture grant', async () => {
+  const base = { permission: 'display-capture', requestingUrl: DAEMON, baseUrl: BASE };
+  assert.equal(permissionCheckDecision({ ...base, trusted: true, requireFreshProof: true }).allowed, false);
+  assert.equal(permissionCheckDecision({ ...base, trusted: true, requireFreshProof: false }).allowed, true);
+  const seen = [];
+  let ok = true;
+  const verifyProof = async (reason) => { seen.push(reason); return { ok, reason: ok ? 'ok' : 'clave inválida' }; };
+  const request = { ...base, verifyProof };
+  assert.equal((await permissionGrant(request)).allowed, true);
+  assert.equal((await permissionGrant(request)).allowed, true);
+  assert.deepEqual(seen, ['permiso display-capture', 'permiso display-capture']);
+  ok = false;
+  const denied = await permissionGrant(request);
+  assert.equal(denied.allowed, false);
+  assert.match(denied.reason, /clave/);
+  assert.equal(seen.length, 3);
 });

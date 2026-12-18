@@ -35,6 +35,7 @@ const LANG_LABEL = { en: 'EN', es: 'ES' };
 const params = new URLSearchParams(location.search);
 const IS_SHELL = params.get('shell') === 'desktop';
 const PLATFORM = window.gsDot?.platform ?? null;
+const MACOS_VERSION = params.get('macos') || '';
 const SYSTEM_AUDIO = /gs dot system audio/i;
 const STORAGE = { device: 'gsDot.inputDevice', source: 'gsDot.source' };
 const KEY_FILE = '~/.config/gs-dot/token (o $GS_DOT_CONFIG_DIR/token)';
@@ -289,10 +290,15 @@ function usesMacDisplayAudio(kind = sourceKind) {
 }
 
 function macosSystemAudioHelp() {
-  return 'En macOS el audio del sistema necesita macOS 13.0 o posterior y el permiso '
-    + '«Grabación de pantalla y audio del sistema» (Ajustes del Sistema → Privacidad y seguridad → '
-    + 'Grabación de pantalla y audio del sistema; en versiones anteriores, «Grabación de pantalla»). '
-    + 'Activalo para Electron (o para la terminal desde la que abrís la app), reiniciá la app y probá de nuevo.';
+  const settings = 'Ajustes del Sistema → Privacidad y seguridad → Grabación de pantalla y audio del sistema';
+  const target = 'Electron (o la terminal desde la que abrís la app)';
+  if (Number((MACOS_VERSION.match(/^(\d+)/) || [])[1]) >= 15) {
+    return 'En macOS 15+ el selector nativo pide permiso para grabar pantalla y audio del sistema; si lo '
+      + `denegaste, activalo para ${target} en ${settings} y reiniciá la app.`;
+  }
+  return `En macOS 13-14 el audio del sistema necesita macOS 13.0+ y el permiso «Grabación de pantalla y audio `
+    + `del sistema» (${settings}); Electron 45 tiene el issue abierto electron/electron#52738 que puede `
+    + `dejar el track vacío o terminado. Activalo para ${target}, reiniciá la app y probá de nuevo.`;
 }
 
 function captureErrorMessage(err) {
