@@ -32,9 +32,9 @@ odd/tasks/installable.md (v0.2.0, main @ cabf92d).
 
 | ID | Specs | Route | Commit |
 | :-- | :-- | :-- | :-- |
-| T1 | S2, S6 | writer: bare-command flow (config detection, wizard, --reconfigure/--uninstall/--update), backend tied to the app's lifetime (daemon spawned by Electron with the venv; Docker up before / down after), tests | — |
+| T1 | S2, S6 | writer: bare-command flow (config detection, wizard, --reconfigure/--uninstall/--update), backend tied to the app's lifetime (daemon spawned by Electron with the venv; Docker up before / down after), tests | c66a1a4 |
 | T2 | S4, S5 | writer after T1: Electron via npm at install, menu entry + icon (Linux .desktop, macOS ~/Applications), uninstall cleanup, tests | — |
-| T3 | S3 | writer parallel with T1: macOS system-audio capture in the desktop app (research first) | f8b9e9e |
+| T3 | S3 | writer parallel with T1: macOS system-audio capture in the desktop app (research first) | f8b9e9e, 720cd38, 8c5ca33 |
 | T4 | S1–S6 | inline: README, end-to-end on this Linux machine, release | — |
 
 ## Log
@@ -55,3 +55,20 @@ odd/tasks/installable.md (v0.2.0, main @ cabf92d).
   fresh key, `useSystemPicker:false`), web/app.js display-media path on macOS with a Spanish permission/version message,
   desktop/README.md docs. desktop tests 45/45 (7 new, RED first). NOT verified on a Mac (this machine is Linux); if
   #52738 hits, the fix needs a newer Electron or a decision to use the native picker.
+- **L6** (T3 review): native review review-95c79ffe58c8a249 R3-001 — custom-handler loopback can return an `ended` track
+  without a TCC prompt (electron#52738). User decision: "Selector nativo en macOS 15+, gate en permisos (recom.)" →
+  720cd38: macOS 15+ uses `useSystemPicker: true` (Electron 45.6.1 electron.d.ts:14315-14319 — the JS handler is then
+  skipped; 14353-14360 — permission handlers still govern `display-capture`), so on darwin 15+ `media`/`display-capture`
+  go through the permission request handler with the daemon origin only and a fresh key proof per grant; macOS 13–14
+  keep the custom handler. The correction touched desktop/lib/permissions.js → scope changed; user authorized recover
+  → review-1551016557129535 found R3-001 (GS_DOT_LOOPBACK=1 ignored on macOS 15+) → 8c5ca33; validator approved,
+  authority burned. desktop tests 49/49. Still not run on a real Mac.
+- **L4** (T1, c66a1a4): bare `gs-transcriptor` runs the wizard when install.env is missing (TTY; without a TTY a Spanish
+  error naming `--reconfigure`, nothing saved), then launches; configured → launches. `--reconfigure [flags]`,
+  `--uninstall [--purge]`, `--update`, `--help`, `--version`; `setup|start|stop|status|logs|config` → exit 2 with the new
+  usage. Daemon mode: venv/hash/GPU logic kept, daemon.env 0600, `exec` of desktop Electron with GS_DOT_PYTHON and the
+  daemon env, no GS_DOT_URL (spawn mode; desktop/lib/daemon.js spreads process.env and uses GS_DOT_PYTHON/GS_DOT_PORT).
+  Docker mode: pull/up/health, Electron attached with GS_DOT_URL + GS_DOT_TOKEN_FILE, `docker compose stop` on exit,
+  failure, SIGINT, SIGTERM (volumes kept). systemd/launchd generation removed; --uninstall still cleans a v0.2.0
+  unit/plist. Suites 12/17/16/10 ok, RED first. Open: a second CLI launch in Docker mode stops the shared container
+  when its Electron exits early (single-instance); desktop settings.json `daemonUrl` overrides spawn mode.
