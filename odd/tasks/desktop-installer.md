@@ -1,0 +1,49 @@
+# Installable desktop app: `gs-transcriptor` opens the floating window
+
+The installer also installs the Electron desktop app, and the bare command `gs-transcriptor` becomes the only entry
+point: first run asks for the configuration, every run starts the backend and opens the app. Builds on
+odd/tasks/installable.md (v0.2.0, main @ cabf92d).
+
+## Specs
+
+- **S1** — User (L1): "si, vamos a hacer el instalador de la app directamente, de igual forma, vamos a quitar lo de
+  gs-transcriptor setup y gs-transcriptor start, vamos a hacerlo más dinamico, solo usar gs-transcriptor al momento de
+  iniciar y si no se detecta ninguna configuración, pedir los datos de configuración y recién ahí iniciar, si está
+  configurado directamente iniciar y abrir la app"
+- **S2** — Commands (L2: "Solo `gs-transcriptor` y `--reconfigure`"): `gs-transcriptor` with no saved configuration
+  asks for it (same questions and validation as today's setup: mode, GPU, port, languages, engine, Whisper model),
+  saves it, then starts; with a saved configuration it starts directly. Starting = bring up the backend for the saved
+  mode and open the desktop app. `gs-transcriptor --reconfigure` asks again (flags accepted non-interactively, as
+  setup did). Uninstall is `gs-transcriptor --uninstall [--purge]`. `setup`, `start`, `stop`, `status`, `logs`
+  subcommands are removed (clean cut). Closing the app stops everything (L2 option text: "Cerrar la app detiene todo").
+  Also kept: `--update`, `--help`, `--version` (parent decision L3).
+- **S3** — Platforms (L2: "Linux y macOS con audio del sistema en ambos"): the desktop app is installed and works on
+  Linux and macOS, including system-audio capture on both (Linux: PipeWire as today; macOS: new).
+- **S4** — Electron delivery (L2: "npm al instalar (recomendado)"): the installer runs `npm install` in `desktop/`
+  (Node >= 18 required, clear Spanish error otherwise).
+- **S5** — Menu entry (L2: "Sí, entrada en el menú (recomendado)"): Linux `~/.local/share/applications/gs-transcriptor.desktop`
+  with an icon; macOS a launcher in `~/Applications`; `--uninstall` removes them. Launching from the menu does the
+  same as the bare command (first run without a terminal must still be able to ask for the configuration — e.g. a
+  terminal window or a graphical prompt; decide and document).
+- **S6** — Preserve: access-key rules (odd/tasks/docker-portable.md S2), host mode `scripts/gs-dot.sh`, the daemon
+  and Docker backends of odd/tasks/installable.md, and all existing tests.
+
+## Tasks
+
+| ID | Specs | Route | Commit |
+| :-- | :-- | :-- | :-- |
+| T1 | S2, S6 | writer: bare-command flow (config detection, wizard, --reconfigure/--uninstall/--update), backend tied to the app's lifetime (daemon spawned by Electron with the venv; Docker up before / down after), tests | — |
+| T2 | S4, S5 | writer after T1: Electron via npm at install, menu entry + icon (Linux .desktop, macOS ~/Applications), uninstall cleanup, tests | — |
+| T3 | S3 | writer parallel with T1: macOS system-audio capture in the desktop app (research first) | — |
+| T4 | S1–S6 | inline: README, end-to-end on this Linux machine, release | — |
+
+## Log
+
+- **L1** (user, verbatim): see S1.
+- **L2** (user answers): platforms "Linux y macOS con audio del sistema en ambos"; Electron "npm al instalar
+  (recomendado)"; commands "Solo `gs-transcriptor` y `--reconfigure`" (option text: "Se quitan también `stop`,
+  `status` y `logs`. Cerrar la app detiene todo y para desinstalar se usa `--uninstall`."); menu "Sí, entrada en el menú
+  (recomendado)".
+- **L3** (parent decisions): keep `--update`, `--help`, `--version` (the install line is otherwise the only way to
+  update); daemon mode reuses the desktop app's own spawn mode (desktop/lib/daemon.js already spawns and stops the
+  daemon with `GS_DOT_PYTHON`), so the systemd/launchd service is no longer needed for the bare command.
