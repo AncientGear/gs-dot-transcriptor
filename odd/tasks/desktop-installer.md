@@ -143,3 +143,8 @@ odd/tasks/installable.md (v0.2.0, main @ cabf92d).
   crashed reaper's link stops the launch with the exact paths to delete (macOS/no-flock only). Advisories for later:
   R3-002 orphaned npm staging dirs after a kill; R3-003 npm success without node_modules reported as success; R4-002
   crash window in the engine swap.
+- **L12** (icon): design/app-icon/ holds 5 directions (01 punto que escucha, 02 burbuja viva, 03 dos burbujas EN→ES,
+  04 subtítulos que laten, 05 monograma GS); user chose "el tercero" → 03 is the chosen artboard, the others are
+  alternatives. Exported with Electron offscreen to desktop/assets (gs-transcriptor.svg, -512/-128/.png 256, tray.png
+  44 px) and wired in desktop/lib/icon.js (createAppIcon for window/dock, createTrayIcon 22 px), pink dot as fallback.
+  Checked: both images load non-empty (256x256, 22x22) under xvfb; desktop tests 49/49.
