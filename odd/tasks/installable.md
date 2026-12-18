@@ -35,7 +35,7 @@ the browser. Builds on main @ 89095fd.
 | T1 | S2, S3, S6, S7 | writer: `install.sh` + `gs-dot` CLI skeleton (config file, setup wizard + flags, status/update/uninstall, mode dispatch), shell tests | 1027487, 0cdfea0 |
 | T2 | S4, S6 | writer after T1: daemon mode (venv/CUDA detection, systemd user unit / launchd agent, start/stop/logs/status, UI URL) | 458233f |
 | T3 | S4, S5, S6 | writer after T1, parallel with T2: docker mode on the GHCR image (compose, GPU profile) + GHCR publish workflow | b360c4b |
-| T4 | S1–S7 | inline: README install section, end-to-end check on this machine | — |
+| T4 | S1–S7 | inline: README install section, end-to-end check on this machine | ff1b5e6 |
 
 ## Log
 
@@ -109,3 +109,23 @@ the browser. Builds on main @ 89095fd.
   project/volume names collide across accounts on one Docker daemon; R3-004 systemd unit dir ignores
   XDG_CONFIG_HOME; R4-004 failed pull blocks starting a cached image; R4-005 signal during the install swap can
   strand the old app.
+- **L8** (T4): added the Spanish «Instalación» section to `README.md` before «Uso rápido» (one-line curl; per-mode
+  requirements; `gs-dot setup` wizard and all seven flags with values/defaults; start/stop/status/logs/update/uninstall
+  `--purge`; UI URL/#token only on a TTY vs key file path; file locations; the six env overrides actually read —
+  `GS_DOT_HOME`, `GS_DOT_BIN_DIR`, `GS_DOT_REPO`, `GS_DOT_REF`, `GS_DOT_SOURCE`, `GS_DOT_IMAGE` — plus the existing
+  `GS_DOT_HEALTH_TIMEOUT`/`GS_DOT_ALLOWED_ORIGINS`; known limits: no desktop app, `--source-lang`/`--target-lang` saved
+  but not read by daemon/Docker yet, GHCR image pending publication via `.github/workflows/docker-publish.yml` and
+  package must be public, Docker has its own engine/accounts and Linux-only GPU). Live e2e on this Linux machine, fully
+  isolated under `/tmp/gpm6ap63/gaxIwmzJ/gs-dot-e2e.xcd8fX` (`HOME`, `XDG_CONFIG_HOME`, `GS_DOT_HOME`, `GS_DOT_BIN_DIR`
+  all inside; fake `systemctl` first on PATH always exits 1): `GS_DOT_SOURCE=<repo> sh install.sh` exit 0; `gs-dot setup
+  --mode daemon --gpu off --port 4473 --engine none --whisper-model tiny` exit 0 (`config` showed MODE=daemon, GPU=off,
+  PORT=4473, SOURCE_LANG=auto, TARGET_LANG=es, ENGINE=none, WHISPER_MODEL=tiny); `gs-dot start` exit 0 in 224 s (venv
+  creation + `requirements.txt` + Whisper tiny first load), forced nohup fallback (fake systemctl log shows only
+  `--user show-environment`, exit 1; no unit written in the isolated HOME; real user systemd untouched), pid 95989;
+  `gs-dot status` exit 0 (modo daemon, puerto 4473, gpu off, servicio activo pid 95989, health ok); `curl
+  http://127.0.0.1:4473/health` -> `{"ok":true}`; `curl -s -o /dev/null -w '%{http_code}' .../api/status` -> `401`;
+  token file `0600`, never printed; `gs-dot stop` exit 0, pid 95989 gone, no processes matching the scratch root, port
+  4473 free, health curl fails to connect; `gs-dot uninstall --purge` exit 0 and removed the config dir including key;
+  after uninstall no gs-dot files remain under the scratch root (`share/` and `xdg/` empty; only our `fake-bin`, its log,
+  `home/.cache/pip` and `home/.rustup` stay — scratch left on disk because rm is prohibited, parent to remove). Docker
+  mode not run live (image not published yet). Commit left to the parent.
