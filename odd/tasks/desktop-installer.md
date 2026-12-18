@@ -135,3 +135,11 @@ odd/tasks/installable.md (v0.2.0, main @ cabf92d).
   failed), then GREEN with dash: run 42 ok, daemon 20 ok, docker 20 ok, installable-regression 10 ok; `dash -n` and
   `sh -n` clean. No live GUI/daemon/containers and no network npm in tests. Decision: use hardcoded 1.8.0 constant in
   `engine.sh` (matches the helper's pinned SDK; tests can install without `auth-helper/package.json` in staged source).
+- **L11** (lock fix + T5 review): native review review-45a788da733d77ae (ab0c883..6180ece) found R3-001 — stale-lock
+  takeover not atomic between two waiters → e257316 (Linux: flock(1), released by the kernel; elsewhere a symlink lock
+  to the owner pid, reaped only under a second reap link after a re-check). Targeted validator: flock path and simple
+  stale recovery fine, but removing a stale reap link left by a crashed reaper was still racy → lineage ESCALATED
+  (terminal). Fixed afterwards in 9040b96 with a test, outside the review: a reap link is only removed by its creator; a
+  crashed reaper's link stops the launch with the exact paths to delete (macOS/no-flock only). Advisories for later:
+  R3-002 orphaned npm staging dirs after a kill; R3-003 npm success without node_modules reported as success; R4-002
+  crash window in the engine swap.
