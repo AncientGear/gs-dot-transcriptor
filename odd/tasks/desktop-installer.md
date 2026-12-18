@@ -92,3 +92,14 @@ odd/tasks/installable.md (v0.2.0, main @ cabf92d).
   before `up`, and only stops on exit when this invocation actually started the stack, so a second launch while the
   app is open exits via Electron's single-instance lock without stopping the running container. Suites with dash:
   28/17/17/10 ok (run/daemon/docker/installable-regression).
+- **L7** (T2, 631388b): install.sh checks Node >= 18 + npm and runs npm ci in desktop/ (CLI stays installed for a
+  retry), Linux .desktop + macOS ~/Applications bundle with a `# gs-transcriptor-managed` marker, menu first run without
+  configuration opens a terminal running the wizard (`GS_TRANSCRIPTOR_LAUNCHER=menu`; notify-send/zenity fallback),
+  Docker mode stops only the stack this launch started. Icon desktop/assets/gs-transcriptor.png (pink dot, placeholder).
+- **L8** (T1+T2 review): native review review-66d102f18841ac70 (8c5ca33..7de128b) found 6 blockers — R3-001 menu
+  replaced a user's entry; R3-002 uninstall with the app running; R3-003 macOS launcher without the install-time PATH;
+  R3-004 npm ci in the live dir broke Electron on failure; R4-001 overlapping Docker launches both stopping the stack;
+  R4-002 traps after docker_start — fixed in ab0c883 (191 lines, one test each, RED first). The targeted validator
+  accepted all six but rejected a regression (the new mkdir lock had no owner/stale recovery) → lineage ESCALATED
+  (terminal). Regression fixed afterwards in da36352 with a test (lock records its pid, taken over when the owner is dead),
+  outside the review. Suites 31/18/20/10 ok.
