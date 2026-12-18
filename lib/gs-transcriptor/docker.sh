@@ -256,17 +256,34 @@ docker_service_running() {
 	[ -n "$docker_ps_out" ]
 }
 
+# The lock dir holds its owner's pid: a lock whose owner is gone (killed launcher,
+# power loss) is taken over instead of blocking every later launch.
 docker_lock_acquire() {
 	mkdir -p "$GS_TRANSCRIPTOR_HOME/run" || return 1
+	docker_lock_dir="$GS_TRANSCRIPTOR_HOME/run/docker.lock"
 	docker_lock_try=0
-	while ! mkdir "$GS_TRANSCRIPTOR_HOME/run/docker.lock" 2>/dev/null; do
+	while ! mkdir "$docker_lock_dir" 2>/dev/null; do
+		docker_lock_owner=$(cat "$docker_lock_dir/pid" 2>/dev/null || true)
+		case "$docker_lock_owner" in
+			''|*[!0-9]*) ;;
+			*) if ! kill -0 "$docker_lock_owner" 2>/dev/null; then
+				rm -f "$docker_lock_dir/pid"; rmdir "$docker_lock_dir" 2>/dev/null || true; continue
+			fi ;;
+		esac
 		docker_lock_try=$((docker_lock_try + 1))
 		if [ "$docker_lock_try" -ge 600 ]; then printf 'gs-transcriptor: error: otra instancia está iniciando Docker\n' >&2; return 1; fi
 		sleep 0.1
 	done
+	printf '%s\n' "$$" >"$docker_lock_dir/pid" 2>/dev/null || true
 	docker_lock_held=1
 }
-docker_lock_release() { [ "${docker_lock_held:-0}" != 1 ] || rmdir "$GS_TRANSCRIPTOR_HOME/run/docker.lock" 2>/dev/null || true; docker_lock_held=0; }
+docker_lock_release() {
+	if [ "${docker_lock_held:-0}" = 1 ]; then
+		rm -f "$GS_TRANSCRIPTOR_HOME/run/docker.lock/pid"
+		rmdir "$GS_TRANSCRIPTOR_HOME/run/docker.lock" 2>/dev/null || true
+	fi
+	docker_lock_held=0
+}
 docker_launcher_register() {
 	mkdir -p "$GS_TRANSCRIPTOR_HOME/run" 2>/dev/null && printf '%s\n' "$$" >"$GS_TRANSCRIPTOR_HOME/run/launcher.$$" 2>/dev/null || true
 }
