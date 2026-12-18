@@ -318,6 +318,7 @@ require_config() {
 dispatch_mode() {
 	gs_action=$1
 	shift
+	[ $# -eq 0 ] || err_usage "argumento inesperado '$1'"
 	require_config
 	case "${MODE:-}" in
 		daemon)
@@ -341,6 +342,7 @@ cmd_config() {
 }
 
 cmd_update() {
+	[ $# -eq 0 ] || err_usage "argumento inesperado '$1'"
 	if [ -d "$GS_DOT_APP_DIR/.git" ] && command -v git >/dev/null 2>&1; then
 		printf 'gs-dot: actualizando con git en %s\n' "$GS_DOT_APP_DIR"
 		if ! git -C "$GS_DOT_APP_DIR" pull --ff-only; then
@@ -387,13 +389,18 @@ cmd_uninstall() {
 		esac
 	done
 
+	gs_remove_failed=0
 	if [ -f "$GS_DOT_INSTALL_ENV" ]; then
 		if load_config 2>/dev/null; then
 			case "${MODE:-}" in
-				daemon) ( daemon_stop; daemon_remove ) >/dev/null 2>&1 || true ;;
-				docker) ( docker_stop; docker_remove ) >/dev/null 2>&1 || true ;;
+				daemon) ( daemon_stop ) >/dev/null 2>&1 || true; ( daemon_remove ) || gs_remove_failed=1 ;;
+				docker) ( docker_stop ) >/dev/null 2>&1 || true; ( docker_remove ) || gs_remove_failed=1 ;;
 			esac
 		fi
+	fi
+	if [ "$gs_remove_failed" -eq 1 ]; then
+		printf 'gs-dot: error: no se pudo quitar el modo; se conservan la app y sus archivos para reintentar\n' >&2
+		exit 1
 	fi
 
 	if [ -d "$GS_DOT_APP_DIR" ] || [ -L "$GS_DOT_APP_DIR" ]; then

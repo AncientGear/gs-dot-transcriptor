@@ -73,6 +73,7 @@ reset_scenario() {
 	TEST_OS=Linux
 	TEST_DOCKER_DAEMON=ok
 	TEST_COMPOSE=ok
+	TEST_COMPOSE_DOWN=ok
 	TEST_CURL=ok
 	TEST_NVIDIA=fail
 	TEST_UID=1000
@@ -91,6 +92,7 @@ run_gs() {
 	STUB_OS="${TEST_OS:-Linux}" \
 	STUB_DOCKER_DAEMON="${TEST_DOCKER_DAEMON:-ok}" \
 	STUB_COMPOSE="${TEST_COMPOSE:-ok}" \
+	STUB_COMPOSE_DOWN="${TEST_COMPOSE_DOWN:-ok}" \
 	STUB_CURL="${TEST_CURL:-ok}" \
 	STUB_NVIDIA="${TEST_NVIDIA:-fail}" \
 	STUB_UID="${TEST_UID:-1000}" \
@@ -161,6 +163,9 @@ if [ "${1:-}" = "compose" ]; then
     *" ps "*)
       [ "${STUB_RUNNING:-running}" = running ] && printf '0123456789ab\n'
       exit 0
+      ;;
+    *" down "*)
+      [ "${STUB_COMPOSE_DOWN:-ok}" = ok ] || exit 1
       ;;
     *" logs "*)
       exit 0
@@ -261,6 +266,24 @@ assert_file_absent "$H/.local/share/gs-dot/docker" "docker_remove"
 assert_not_contains "$out" "$SECRET" "uninstall output"
 assert_contains "$out" "desinstalado" "uninstall output"
 pass "uninstall removes volumes and the generated compose dir (docker_remove)"
+
+# R4-002: docker_remove keeps compose and prints how to finish if Docker is down or down fails
+reset_scenario
+H=$(new_home docker-remove-fail)
+run_install "$H" >/dev/null
+setup_docker "$H" --gpu off --port 4329 --whisper-model base --engine pi
+run_gs "$H" start >/dev/null 2>&1 || fail "start before docker remove failure"
+COMPOSE="$H/.local/share/gs-dot/docker/compose.yaml"
+for mode in daemon down; do
+	reset_scenario
+	if [ "$mode" = daemon ]; then TEST_DOCKER_DAEMON=fail; else TEST_COMPOSE_DOWN=fail; fi
+	set +e; out=$(run_gs "$H" uninstall 2>&1); rc=$?; set -e
+	[ "$rc" -ne 0 ] || fail "uninstall should fail when docker is $mode: $out"
+	assert_contains "$out" "docker compose -p gs-dot -f $COMPOSE down --volumes" "docker_remove hint ($mode)"
+	[ -f "$COMPOSE" ] && [ -d "$H/.local/share/gs-dot/app" ] || fail "docker remove failure ($mode) deleted compose or app"
+done
+reset_scenario
+pass "docker_remove keeps compose and prints the finish command when Docker is unavailable or down fails"
 
 # --- Linux GPU auto with nvidia-smi + GS_DOT_IMAGE tag override
 reset_scenario

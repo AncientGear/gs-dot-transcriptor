@@ -264,6 +264,15 @@ daemon_uid() {
 	id -u 2>/dev/null || printf '0'
 }
 
+# True only when the pid is alive and its command line is our daemon (not a reused PID).
+daemon_pid_matches() {
+	case "$1" in ''|*[!0-9]*) return 1 ;; esac
+	case "$(ps -p "$1" -o args= 2>/dev/null || true)" in
+		*"$DAEMON_VENV/bin/python"*app.main*) return 0 ;;
+	esac
+	return 1
+}
+
 daemon_start_nohup() {
 	if ! mkdir -p "$DAEMON_RUN_DIR" "$DAEMON_LOG_DIR"; then
 		printf 'gs-dot: error: no pude crear %s o %s\n' "$DAEMON_RUN_DIR" "$DAEMON_LOG_DIR" >&2
@@ -273,13 +282,8 @@ daemon_start_nohup() {
 	if [ -f "$DAEMON_PID_FILE" ]; then
 		daemon_oldpid=$(cat "$DAEMON_PID_FILE" 2>/dev/null || true)
 		case "$daemon_oldpid" in
-			''|*[!0-9]*) ;;
-			*)
-				if kill -0 "$daemon_oldpid" 2>/dev/null; then
-					printf 'gs-dot: el daemon ya estaba corriendo (pid %s)\n' "$daemon_oldpid"
-					return 0
-				fi
-				;;
+			''|*[!0-9]*) rm -f "$DAEMON_PID_FILE" ;;
+			*) daemon_stop_pid >/dev/null 2>&1 || true ;;
 		esac
 	fi
 	(
@@ -347,8 +351,12 @@ daemon_start() {
 					printf 'gs-dot: error: systemctl --user daemon-reload falló\n' >&2
 					exit 1
 				fi
-				if ! systemctl --user enable --now "$DAEMON_SERVICE"; then
+				if ! systemctl --user enable "$DAEMON_SERVICE"; then
 					printf 'gs-dot: error: no pude habilitar %s con systemctl --user\n' "$DAEMON_SERVICE" >&2
+					exit 1
+				fi
+				if ! systemctl --user restart "$DAEMON_SERVICE"; then
+					printf 'gs-dot: error: no pude reiniciar %s con systemctl --user\n' "$DAEMON_SERVICE" >&2
 					exit 1
 				fi
 				printf 'gs-dot: servicio systemd de usuario activo (%s)\n' "$DAEMON_SERVICE"
@@ -384,7 +392,7 @@ daemon_pid_state() {
 	case "$daemon_state_pid" in
 		''|*[!0-9]*) printf 'detenido' ;;
 		*)
-			if kill -0 "$daemon_state_pid" 2>/dev/null; then
+			if daemon_pid_matches "$daemon_state_pid"; then
 				printf 'activo (pid %s)' "$daemon_state_pid"
 			else
 				printf 'detenido'
@@ -402,7 +410,7 @@ daemon_stop_pid() {
 			return 1
 			;;
 	esac
-	if kill -0 "$daemon_stop_val" 2>/dev/null; then
+	if daemon_pid_matches "$daemon_stop_val"; then
 		kill "$daemon_stop_val" 2>/dev/null || true
 		daemon_wait=0
 		while [ "$daemon_wait" -lt 50 ] && kill -0 "$daemon_stop_val" 2>/dev/null; do
@@ -508,7 +516,7 @@ daemon_logs() {
 # systemd unit values: `%` starts a specifier everywhere; inside a double-quoted
 # ExecStart word `\` and `"` must be escaped too (a path with spaces stays one word).
 daemon_systemd_path() {
-	printf '%s' "$1" | sed 's/%/%%/g'
+	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/ /\\x20/g' -e 's/%/%%/g'
 }
 daemon_systemd_quoted() {
 	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/%/%%/g'
@@ -518,17 +526,19 @@ daemon_systemd_quoted() {
 # remove only the service unit/plist it installed.
 daemon_remove() {
 	daemon_remove_os=$(uname -s)
-	daemon_stop >/dev/null 2>&1 || true
+	if ! ( daemon_stop ) >/dev/null 2>&1; then
+		printf 'gs-dot: error: no pude detener el daemon; se conservan el servicio y sus archivos\n' >&2
+		return 1
+	fi
 	case "$daemon_remove_os" in
 		Linux)
 			if [ -f "$DAEMON_UNIT_FILE" ]; then
-				if daemon_systemd_available; then
-					systemctl --user disable --now "$DAEMON_SERVICE" >/dev/null 2>&1 || true
-					rm -f "$DAEMON_UNIT_FILE"
-					systemctl --user daemon-reload >/dev/null 2>&1 || true
-				else
-					rm -f "$DAEMON_UNIT_FILE"
+				if ! daemon_systemd_available || ! systemctl --user disable --now "$DAEMON_SERVICE" >/dev/null 2>&1; then
+					printf 'gs-dot: error: no pude deshabilitar %s; se conservan el servicio y sus archivos\n' "$DAEMON_SERVICE" >&2
+					return 1
 				fi
+				rm -f "$DAEMON_UNIT_FILE"
+				systemctl --user daemon-reload >/dev/null 2>&1 || true
 			fi
 			rm -f "$DAEMON_PID_FILE" 2>/dev/null || true
 			;;

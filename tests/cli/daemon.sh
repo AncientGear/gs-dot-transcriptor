@@ -4,7 +4,7 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 unset XDG_CONFIG_HOME GS_DOT_HOME GS_DOT_BIN_DIR GS_DOT_REPO GS_DOT_REF || true
-TMP_ROOT=$(mktemp -d)
+TMP_ROOT=$(mktemp -d -t gs-dot-daemon-tests.XXXXXX)
 STUB_BIN="$TMP_ROOT/stub-bin"
 
 cleanup() {
@@ -83,6 +83,8 @@ run_install() {
 reset_scenario() {
 	TEST_OS=Linux
 	TEST_SYSTEMCTL=ok
+	TEST_SYSTEMCTL_STOP=ok
+	TEST_SYSTEMCTL_DISABLE=ok
 	TEST_NVIDIA=ok
 	TEST_CURL=ok
 	TEST_PYTHON_OLD=0
@@ -98,6 +100,8 @@ run_gs() {
 	STUB_LOG="$home/stub.log" \
 	STUB_OS="${TEST_OS:-Linux}" \
 	STUB_SYSTEMCTL="${TEST_SYSTEMCTL:-ok}" \
+	STUB_SYSTEMCTL_STOP="${TEST_SYSTEMCTL_STOP:-ok}" \
+	STUB_SYSTEMCTL_DISABLE="${TEST_SYSTEMCTL_DISABLE:-ok}" \
 	STUB_NVIDIA="${TEST_NVIDIA:-ok}" \
 	STUB_CURL="${TEST_CURL:-ok}" \
 	STUB_PYTHON_OLD="${TEST_PYTHON_OLD:-0}" \
@@ -135,6 +139,8 @@ EOF
 printf 'systemctl %s\n' "$*" >>"${STUB_LOG:-/dev/null}"
 [ "${STUB_SYSTEMCTL:-ok}" = ok ] || exit 1
 case " $* " in
+  *" stop "*) [ "${STUB_SYSTEMCTL_STOP:-ok}" = ok ] || exit 1 ;;
+  *" disable "*) [ "${STUB_SYSTEMCTL_DISABLE:-ok}" = ok ] || exit 1 ;;
   *" is-active "*) printf 'active\n'; exit 0 ;;
   *" is-enabled "*) printf 'enabled\n'; exit 0 ;;
 esac
@@ -192,7 +198,10 @@ case "${1:-}" in
 #!/bin/sh
 printf 'venv-python %s\n' "$*" >>"${STUB_LOG:-/dev/null}"
 if [ "${1:-}" = "-m" ] && [ "${2:-}" = "app.main" ]; then
-  exec sleep 300
+  sleep 300 &
+  child=$!
+  trap 'kill "$child" 2>/dev/null; exit 0' TERM
+  wait "$child"
 fi
 exit 0
 PY
@@ -251,7 +260,8 @@ assert_file_contains "$UNIT" "WantedBy=default.target" "systemd unit"
 [ -x "$H/.local/share/gs-dot/venv/bin/python" ] || fail "start did not create the venv"
 [ -f "$H/.local/share/gs-dot/venv/.gs-dot-deps" ] || fail "start did not store the requirements hash"
 assert_file_contains "$H/stub.log" "systemctl --user daemon-reload" "systemd start"
-assert_file_contains "$H/stub.log" "systemctl --user enable --now gs-dot.service" "systemd start"
+assert_file_contains "$H/stub.log" "systemctl --user enable gs-dot.service" "systemd start"
+assert_file_contains "$H/stub.log" "systemctl --user restart gs-dot.service" "systemd start"
 assert_eq "$(count_matches 'pip install -q -r .*backend/requirements.txt$' "$H/stub.log")" "1" "CPU requirements installed"
 assert_eq "$(count_matches 'requirements-gpu.txt' "$H/stub.log")" "0" "GPU requirements not installed when GPU=off"
 pass "systemd unit, venv and CPU requirements"
@@ -270,7 +280,8 @@ if ! run_gs "$H" start >/dev/null 2>&1; then
 	fail "second linux start exited non-zero"
 fi
 assert_eq "$(count_matches 'pip install -q -r .*backend/requirements.txt$' "$H/stub.log")" "$pip_before" "second start must not reinstall unchanged requirements"
-pass "systemd start is idempotent"
+assert_eq "$(count_matches 'systemctl --user restart gs-dot.service$' "$H/stub.log")" "2" "second start restarts the running systemd unit"
+pass "systemd start restarts the running unit without reinstalling"
 
 # Changed requirements trigger a venv update.
 stamp_before=$(cat "$H/.local/share/gs-dot/venv/.gs-dot-deps")
@@ -356,19 +367,21 @@ assert_key_absent "$LOGFILE" "$SECRET" "daemon log"
 assert_key_absent "$H/stub.log" "$SECRET" "stub log"
 pass "GPU=on installs GPU requirements, sets cuda, falls back to nohup, and never leaks the key"
 
-# start twice = one daemon
+# second start restarts the running daemon
 if ! run_gs "$H" start >/dev/null 2>&1; then
 	fail "second nohup start exited non-zero"
 fi
-assert_eq "$(cat "$PIDFILE")" "$pid1" "second start changed the nohup pid"
-assert_eq "$(count_matches 'venv-python -m app.main$' "$H/stub.log")" "1" "second start spawned another daemon"
-pass "nohup start is idempotent (start twice = one daemon)"
+pid2=$(cat "$PIDFILE")
+[ "$pid2" != "$pid1" ] || fail "second start did not restart the nohup pid"
+if kill -0 "$pid1" 2>/dev/null; then fail "second start left the old nohup pid running"; fi
+assert_eq "$(count_matches 'venv-python -m app.main$' "$H/stub.log")" "2" "second start restarts exactly one daemon"
+pass "nohup start stops and restarts the running daemon"
 
 out=$(run_gs "$H" status)
 assert_contains "$out" "modo: daemon" "status"
 assert_contains "$out" "puerto: 4472" "status"
 assert_contains "$out" "gpu: on (CUDA)" "status"
-assert_contains "$out" "servicio: activo (pid $pid1)" "status"
+assert_contains "$out" "servicio: activo (pid $pid2)" "status"
 assert_contains "$out" "health: ok" "status"
 pass "status shows the nohup daemon state"
 
@@ -378,13 +391,28 @@ pass "logs tails the log file without systemd"
 
 out=$(run_gs "$H" stop)
 assert_contains "$out" "detenido" "nohup stop output"
-if kill -0 "$pid1" 2>/dev/null; then
-	fail "nohup stop left pid $pid1 running"
+if kill -0 "$pid2" 2>/dev/null; then
+	fail "nohup stop left pid $pid2 running"
 fi
 [ ! -f "$PIDFILE" ] || fail "nohup stop left the pid file"
 [ -f "$ENVFILE" ] || fail "nohup stop removed daemon.env"
 [ -x "$H/.local/share/gs-dot/venv/bin/python" ] || fail "nohup stop removed the venv"
 pass "nohup stop kills the daemon and removes nothing else"
+
+# stale pid file pointing at an unrelated process is dropped, never signaled
+sleep 20 &
+stray=$!
+printf '%s\n' "$stray" >"$PIDFILE"
+run_gs "$H" stop >/dev/null 2>&1
+kill -0 "$stray" 2>/dev/null || fail "stop signaled an unrelated pid from a stale pid file"
+[ ! -f "$PIDFILE" ] || fail "stop kept the stale pid file"
+printf '%s\n' "$stray" >"$PIDFILE"
+run_gs "$H" start >/dev/null 2>&1 || fail "start with a stale pid file failed"
+kill -0 "$stray" 2>/dev/null || fail "start signaled an unrelated pid from a stale pid file"
+[ "$(cat "$PIDFILE")" != "$stray" ] || fail "start trusted the stale pid"
+run_gs "$H" stop >/dev/null 2>&1
+kill "$stray" 2>/dev/null || true
+pass "stale pid file never targets an unrelated process"
 
 # --- Linux GPU auto: working nvidia-smi selects CUDA, failing one selects CPU
 reset_scenario
@@ -512,6 +540,31 @@ out=$(run_gs "$H" uninstall --purge 2>&1) || fail "uninstall --purge after start
 [ ! -e "$H/.config/gs-dot" ] || fail "uninstall --purge left config"
 pass "uninstall --purge removes venv, logs and run after a started daemon"
 
+# R3-005/R4-003: uninstall fails and keeps app/service/runtime when stop/disable fails
+reset_scenario
+H=$(new_home remove-fail)
+run_install "$H" >/dev/null
+setup_daemon "$H" --gpu off --port 4481 --engine pi --whisper-model base
+run_gs "$H" start >/dev/null 2>&1 || fail "start before remove failure"
+UNIT="$H/.config/systemd/user/gs-dot.service"
+VENV="$H/.local/share/gs-dot/venv"
+for mode in stop disable manager; do
+	reset_scenario
+	case "$mode" in
+		stop) TEST_SYSTEMCTL_STOP=fail ;;
+		disable) TEST_SYSTEMCTL_DISABLE=fail ;;
+		manager) TEST_SYSTEMCTL=fail ;;
+	esac
+	set +e; out=$(run_gs "$H" uninstall --purge 2>&1); rc=$?; set -e
+	[ "$rc" -ne 0 ] || fail "uninstall with $mode failure must exit non-zero: $out"
+	assert_contains "$out" "no pude" "uninstall $mode failure message"
+	[ -f "$UNIT" ] && [ -d "$VENV" ] && [ -d "$H/.local/share/gs-dot/app" ] && [ -d "$H/.config/gs-dot" ] || fail "uninstall with $mode failure deleted service, runtime, app or config"
+done
+reset_scenario
+run_gs "$H" uninstall --purge >/dev/null 2>&1 || fail "retry uninstall after failures"
+[ ! -e "$H/.local/share/gs-dot" ] && [ ! -e "$H/.config/gs-dot" ] || fail "retry uninstall left files"
+pass "uninstall keeps service/runtime/app and fails when stop/disable fails, then retry succeeds"
+
 # the systemd unit survives a HOME with spaces (T2 verification blocker 2)
 reset_scenario
 H="$TMP_ROOT/home with spaces"; mkdir -p "$H"
@@ -519,11 +572,17 @@ run_install "$H" >/dev/null
 setup_daemon "$H" --gpu off --port 4480 --engine pi --whisper-model base
 run_gs "$H" start >/dev/null 2>&1 || fail "start with space in HOME"
 UNIT="$H/.config/systemd/user/gs-dot.service"
+esc_h=$(printf '%s' "$H" | sed 's/ /\\x20/g')
+assert_file_contains "$UNIT" "WorkingDirectory=$esc_h/.local/share/gs-dot/app/backend" "escaped WorkingDirectory"
+assert_file_contains "$UNIT" "EnvironmentFile=$esc_h/.config/gs-dot/daemon.env" "escaped EnvironmentFile"
 assert_file_contains "$UNIT" "ExecStart=\"$H/.local/share/gs-dot/venv/bin/python\" -m app.main" "quoted ExecStart"
 if command -v systemd-analyze >/dev/null 2>&1; then
-	if systemd-analyze --user verify "$UNIT" 2>&1 | grep -q "is not executable"; then fail "systemd splits the ExecStart path"; fi
+	verify_out=$(systemd-analyze --user verify "$UNIT" 2>&1 || true)
+	case "$verify_out" in
+		*"is not executable"*|*"not absolute"*|*"unknown escape"*) fail "systemd splits a path: $verify_out" ;;
+	esac
 fi
 run_gs "$H" stop >/dev/null 2>&1 || true
-pass "systemd unit quotes paths with spaces"
+pass "systemd unit escapes paths with spaces"
 
 printf 'all tests passed\n'

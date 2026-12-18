@@ -171,6 +171,17 @@ set -e
 assert_contains "$(cat "$TMP_ROOT/err")" "gs-dot setup" "status without setup message"
 pass "status without setup asks to run gs-dot setup"
 
+# trailing arguments are rejected with exit 2 (R3-006)
+for cmd in start stop status logs update; do
+	set +e
+	run_gs "$H2" "$cmd" extra >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+	rc=$?
+	set -e
+	[ "$rc" -eq 2 ] || fail "$cmd with trailing arg expected exit 2, got $rc"
+	assert_eq "$(cat "$TMP_ROOT/err")" "gs-dot: error: argumento inesperado 'extra'" "$cmd trailing arg error"
+done
+pass "start/stop/status/logs/update reject trailing arguments with exit 2"
+
 # --- uninstall --purge removes only what install created ---------------------
 H5=$(new_home uninstall)
 run_install "$H5" >/dev/null

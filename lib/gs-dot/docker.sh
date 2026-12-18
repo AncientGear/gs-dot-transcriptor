@@ -328,9 +328,12 @@ docker_logs() {
 # Called by bin/gs-dot uninstall: remove volumes and the generated compose dir.
 # It still removes the generated files when Docker is not available.
 docker_remove() {
-	if [ -f "$DOCKER_COMPOSE_FILE" ] && command -v docker >/dev/null 2>&1 \
-		&& docker compose version >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
-		docker_compose down --volumes >/dev/null 2>&1 || true
+	if [ -f "$DOCKER_COMPOSE_FILE" ]; then
+		if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1 \
+			|| ! docker info >/dev/null 2>&1 || ! docker_compose down --volumes >/dev/null 2>&1; then
+			printf 'gs-dot: error: no pude quitar los contenedores; cuando Docker esté disponible corré: docker compose -p %s -f %s down --volumes\n' "$DOCKER_PROJECT" "$DOCKER_COMPOSE_FILE" >&2
+			return 1
+		fi
 	fi
 	rm -f "$DOCKER_COMPOSE_FILE" 2>/dev/null || true
 	rmdir "$DOCKER_COMPOSE_DIR" 2>/dev/null || true
