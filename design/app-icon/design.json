@@ -1,0 +1,41 @@
+{
+  "title": "Icono de la app GS Transcriptor",
+  "brief": "vamos a disear un icono bonito para esta app, generame varias ideas en base a lo que buscamos hacer",
+  "artboards": [
+    {
+      "file": "01-punto-que-escucha.html",
+      "title": "Punto que escucha",
+      "tradeoff": "Muy fiel a la marca original, pero a 16 px la onda y el punto compiten y el concepto de traducción no aparece.",
+      "width": 1200,
+      "height": 1160
+    },
+    {
+      "file": "02-burbuja-viva.html",
+      "title": "Burbuja viva",
+      "tradeoff": "Cuenta muy bien «escucha y transcribe», pero la burbuja de chat es un recurso muy visto y el detalle interno desaparece en la bandeja.",
+      "width": 1200,
+      "height": 1160
+    },
+    {
+      "file": "03-dos-burbujas.html",
+      "title": "Dos burbujas EN→ES",
+      "tradeoff": "El mensaje de traducción es inequívoco, pero es el icono más denso y la flecha central se pierde por debajo de 32 px.",
+      "width": 1200,
+      "height": 1160
+    },
+    {
+      "file": "04-subtitulos-que-laten.html",
+      "title": "Subtítulos que laten",
+      "tradeoff": "Se lee muy bien como subtítulos en tamaños grandes, pero a 16 px pierde la onda y puede confundirse con un icono de lista o de ajustes.",
+      "width": 1200,
+      "height": 1160
+    },
+    {
+      "file": "05-monograma-gs.html",
+      "title": "Monograma GS",
+      "tradeoff": "Es el más distintivo y escalable como marca, pero no dice «voz» ni «traducción» por sí solo y a 16 px el monograma se vuelve una mancha.",
+      "width": 1200,
+      "height": 1160
+    }
+  ]
+}

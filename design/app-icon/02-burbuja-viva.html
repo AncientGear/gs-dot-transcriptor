@@ -1,0 +1,387 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1200, initial-scale=1">
+<title>02 · Burbuja viva — Icono GS Transcriptor</title>
+<style>
+  :root {
+    --bg: #120d12;
+    --surface: #1c1520;
+    --surface-2: #261c2b;
+    --line: #3a2b40;
+    --text: #f3e9f1;
+    --muted: #b39cb0;
+    --accent: #f095c8;
+    --accent-2: #d7a0b8;
+    --ok: #7fd6a4;
+    --warn: #f2c66d;
+    --bad: #ff7a90;
+    --radius: 14px;
+    color-scheme: dark;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    min-height: 1160px;
+    background: radial-gradient(1200px 600px at 10% -10%, #2a1630 0%, transparent 60%), var(--bg);
+    color: var(--text);
+  }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  h1, h2, p, figure { margin: 0; }
+  .board { padding: 32px 36px; display: grid; gap: 22px; }
+  .head { display: grid; gap: 8px; }
+  .eyebrow { font-size: .75rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+  .eyebrow code { font-family: inherit; color: var(--accent); background: var(--surface-2); border: 1px solid var(--line); border-radius: 4px; padding: 0 .4rem; }
+  h1 { font-size: 1.75rem; letter-spacing: .02em; display: flex; align-items: baseline; gap: .6rem; }
+  h1 .num { color: var(--accent); font-size: 1.15rem; letter-spacing: .08em; }
+  .idea { font-size: 1.05rem; line-height: 1.4; max-inline-size: 860px; }
+  .tradeoff {
+    padding: .5rem .75rem;
+    border: 1px solid var(--warn); border-inline-start-width: 4px;
+    border-radius: 8px;
+    background: color-mix(in oklab, var(--warn) 10%, var(--surface));
+    font-size: .9rem; line-height: 1.35; max-inline-size: 1000px;
+  }
+  .tradeoff strong { color: var(--warn); }
+  .hero { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+  .stage {
+    display: grid; gap: 8px; place-items: center;
+    padding: 12px 12px 10px;
+    border: 1px solid var(--line); border-radius: var(--radius);
+  }
+  .stage.light {
+    background: var(--text);
+    color: #1a1218;
+  }
+  .stage.dark {
+    background: radial-gradient(600px 300px at 30% 0%, #2a1630 0%, transparent 70%), var(--bg);
+  }
+  figcaption { font-size: .8rem; color: var(--muted); }
+  .stage.light figcaption { color: #1a1218; }
+  .stage.light figcaption span, .stage.dark figcaption span { opacity: .85; }
+  .sizes { display: grid; grid-template-columns: 520px 276px 292px; gap: 20px; align-items: stretch; }
+  .panel {
+    display: grid; gap: 10px; align-content: start;
+    padding: 14px 16px 16px;
+    border: 1px solid var(--line); border-radius: var(--radius);
+    background: var(--surface);
+  }
+  .panel h2 { font-size: .75rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 600; }
+  .size-note { font-size: .7rem; color: var(--muted); line-height: 1.35; }
+  .dock-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .strip {
+    display: grid; gap: 8px; place-items: center;
+    padding: 10px 8px 10px;
+    border: 1px solid var(--line); border-radius: 10px;
+  }
+  .strip.dark { background: var(--bg); }
+  .strip.light { background: var(--text); color: #1a1218; }
+  .strip-label { font-size: .7rem; color: var(--muted); }
+  .strip.light .strip-label { color: #1a1218; }
+  .row { display: flex; align-items: flex-end; justify-content: center; gap: 10px; }
+  .cell { display: grid; gap: 4px; justify-items: center; }
+  .cell span { font-size: .7rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .strip.light .cell span { color: #1a1218; }
+  .tray-row { display: flex; align-items: flex-end; justify-content: center; gap: 18px; padding: 14px 8px 10px; }
+  .variant-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .variant {
+    display: grid; gap: 6px; justify-items: center;
+    padding: 10px 6px 8px;
+    border: 1px solid var(--line); border-radius: 10px; background: var(--bg);
+  }
+  .variant span { font-size: .7rem; color: var(--muted); text-align: center; line-height: 1.3; }
+</style>
+</head>
+<body>
+<main class="board">
+  <header class="head">
+    <p class="eyebrow">Icono de app · GS Transcriptor · <code>svg#icon · viewBox 512×512</code></p>
+    <h1><span class="num">02</span> Burbuja viva</h1>
+    <p class="idea">Una burbuja de diálogo donde la onda de voz se convierte en renglones de texto: lo que oís se vuelve transcripción en vivo.</p>
+    <p class="tradeoff"><strong>Tradeoff:</strong> Cuenta muy bien «escucha y transcribe», pero la burbuja de chat es un recurso muy visto y el detalle interno desaparece en la bandeja.</p>
+  </header>
+
+  <section class="hero" aria-label="Icono a 512 px sobre fondo claro y oscuro">
+    <figure class="stage light">
+      <!-- Icono exportable: svg#icon (viewBox 0 0 512 512) -->
+      <svg id="icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Burbuja viva: icono principal a 512 px sobre fondo claro, variante macOS">
+      <defs>
+      <linearGradient id="tile-hl" gradientUnits="userSpaceOnUse" x1="40" y1="40" x2="472" y2="472">
+        <stop offset="0" stop-color="#261c2b"/>
+        <stop offset="1" stop-color="#120d12"/>
+      </linearGradient>
+      <linearGradient id="pink-hl" gradientUnits="userSpaceOnUse" x1="90" y1="90" x2="430" y2="420">
+        <stop offset="0" stop-color="#f095c8"/>
+        <stop offset="1" stop-color="#d7a0b8"/>
+      </linearGradient>
+      <radialGradient id="halo-hl" cx=".5" cy=".5" r=".5">
+        <stop offset="0" stop-color="#f095c8" stop-opacity=".45"/>
+        <stop offset="1" stop-color="#f095c8" stop-opacity="0"/>
+      </radialGradient>
+    </defs>
+      <rect x="40" y="40" width="432" height="432" rx="104" fill="url(#tile-hl)"/>
+      <rect x="41.5" y="41.5" width="429" height="429" rx="102.5" fill="none" stroke="#3a2b40" stroke-width="3"/>
+      <ellipse cx="256" cy="244" rx="196" ry="172" fill="url(#halo-hl)"/>
+      <path d="M 152 336 C 146 372 136 392 126 408 C 162 406 202 388 230 352 Z" fill="url(#pink-hl)"/>
+      <rect x="92" y="112" width="328" height="252" rx="86" fill="url(#pink-hl)"/>
+      <rect x="148" y="210" width="20" height="56" rx="10" fill="#1a1218"/>
+      <rect x="182" y="182" width="20" height="112" rx="10" fill="#1a1218"/>
+      <rect x="216" y="198" width="20" height="80" rx="10" fill="#1a1218"/>
+      <rect x="262" y="191" width="116" height="22" rx="11" fill="#1a1218"/>
+      <rect x="262" y="227" width="86" height="22" rx="11" fill="#1a1218"/>
+      <rect x="262" y="263" width="106" height="22" rx="11" fill="#1a1218"/>
+    </svg>
+      <figcaption>512 px · fondo claro <span>(--text)</span> · variante macOS</figcaption>
+    </figure>
+    <figure class="stage dark">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Burbuja viva: icono a 512 px sobre fondo oscuro, variante macOS">
+      <defs>
+      <linearGradient id="tile-hd" gradientUnits="userSpaceOnUse" x1="40" y1="40" x2="472" y2="472">
+        <stop offset="0" stop-color="#261c2b"/>
+        <stop offset="1" stop-color="#120d12"/>
+      </linearGradient>
+      <linearGradient id="pink-hd" gradientUnits="userSpaceOnUse" x1="90" y1="90" x2="430" y2="420">
+        <stop offset="0" stop-color="#f095c8"/>
+        <stop offset="1" stop-color="#d7a0b8"/>
+      </linearGradient>
+      <radialGradient id="halo-hd" cx=".5" cy=".5" r=".5">
+        <stop offset="0" stop-color="#f095c8" stop-opacity=".45"/>
+        <stop offset="1" stop-color="#f095c8" stop-opacity="0"/>
+      </radialGradient>
+    </defs>
+      <rect x="40" y="40" width="432" height="432" rx="104" fill="url(#tile-hd)"/>
+      <rect x="41.5" y="41.5" width="429" height="429" rx="102.5" fill="none" stroke="#3a2b40" stroke-width="3"/>
+      <ellipse cx="256" cy="244" rx="196" ry="172" fill="url(#halo-hd)"/>
+      <path d="M 152 336 C 146 372 136 392 126 408 C 162 406 202 388 230 352 Z" fill="url(#pink-hd)"/>
+      <rect x="92" y="112" width="328" height="252" rx="86" fill="url(#pink-hd)"/>
+      <rect x="148" y="210" width="20" height="56" rx="10" fill="#1a1218"/>
+      <rect x="182" y="182" width="20" height="112" rx="10" fill="#1a1218"/>
+      <rect x="216" y="198" width="20" height="80" rx="10" fill="#1a1218"/>
+      <rect x="262" y="191" width="116" height="22" rx="11" fill="#1a1218"/>
+      <rect x="262" y="227" width="86" height="22" rx="11" fill="#1a1218"/>
+      <rect x="262" y="263" width="106" height="22" rx="11" fill="#1a1218"/>
+    </svg>
+      <figcaption>512 px · fondo oscuro <span>(--bg)</span> · variante macOS</figcaption>
+    </figure>
+  </section>
+
+  <section class="sizes" aria-label="Tamaños de uso y variantes">
+    <section class="panel" aria-labelledby="dock-h">
+      <h2 id="dock-h">Dock · 128 / 64 px</h2>
+      <div class="dock-pair">
+        <div class="strip dark">
+          <span class="strip-label">Fondo oscuro</span>
+          <div class="row">
+            <div class="cell"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="128" height="128" role="img" aria-label="Burbuja viva: icono de dock a 128 px sobre fondo oscuro">
+      <defs>
+      <linearGradient id="tile-dd128" gradientUnits="userSpaceOnUse" x1="40" y1="40" x2="472" y2="472">
+        <stop offset="0" stop-color="#261c2b"/>
+        <stop offset="1" stop-color="#120d12"/>
+      </linearGradient>
+      <linearGradient id="pink-dd128" gradientUnits="userSpaceOnUse" x1="90" y1="90" x2="430" y2="420">
+        <stop offset="0" stop-color="#f095c8"/>
+        <stop offset="1" stop-color="#d7a0b8"/>
+      </linearGradient>
+      <radialGradient id="halo-dd128" cx=".5" cy=".5" r=".5">
+        <stop offset="0" stop-color="#f095c8" stop-opacity=".45"/>
+        <stop offset="1" stop-color="#f095c8" stop-opacity="0"/>
+      </radialGradient>
+    </defs>
+      <rect x="40" y="40" width="432" height="432" rx="104" fill="url(#tile-dd128)"/>
+      <rect x="41.5" y="41.5" width="429" height="429" rx="102.5" fill="none" stroke="#3a2b40" stroke-width="3"/>
+      <ellipse cx="256" cy="244" rx="196" ry="172" fill="url(#halo-dd128)"/>
+      <path d="M 152 336 C 146 372 136 392 126 408 C 162 406 202 388 230 352 Z" fill="url(#pink-dd128)"/>
+      <rect x="92" y="112" width="328" height="252" rx="86" fill="url(#pink-dd128)"/>
+      <rect x="148" y="210" width="20" height="56" rx="10" fill="#1a1218"/>
+      <rect x="182" y="182" width="20" height="112" rx="10" fill="#1a1218"/>
+      <rect x="216" y="198" width="20" height="80" rx="10" fill="#1a1218"/>
+      <rect x="262" y="191" width="116" height="22" rx="11" fill="#1a1218"/>
+      <rect x="262" y="227" width="86" height="22" rx="11" fill="#1a1218"/>
+      <rect x="262" y="263" width="106" height="22" rx="11" fill="#1a1218"/>
+    </svg><span>128</span></div>
+            <div class="cell"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="64" height="64" role="img" aria-label="Burbuja viva: icono de dock a 64 px sobre fondo oscuro">
+      <defs>
+      <linearGradient id="tile-dd64" gradientUnits="userSpaceOnUse" x1="40" y1="40" x2="472" y2="472">
+        <stop offset="0" stop-color="#261c2b"/>
+        <stop offset="1" stop-color="#120d12"/>
+      </linearGradient>
+      <linearGradient id="pink-dd64" gradientUnits="userSpaceOnUse" x1="90" y1="90" x2="430" y2="420">
+        <stop offset="0" stop-color="#f095c8"/>
+        <stop offset="1" stop-color="#d7a0b8"/>
+      </linearGradient>
+      <radialGradient id="halo-dd64" cx=".5" cy=".5" r=".5">
+        <stop offset="0" stop-color="#f095c8" stop-opacity=".45"/>
+        <stop offset="1" stop-color="#f095c8" stop-opacity="0"/>
+      </radialGradient>
+    </defs>
+      <rect x="40" y="40" width="432" height="432" rx="104" fill="url(#tile-dd64)"/>
+      <rect x="41.5" y="41.5" width="429" height="429" rx="102.5" fill="none" stroke="#3a2b40" stroke-width="3"/>
+      <ellipse cx="256" cy="244" rx="196" ry="172" fill="url(#halo-dd64)"/>
+      <path d="M 152 336 C 146 372 136 392 126 408 C 162 406 202 388 230 352 Z" fill="url(#pink-dd64)"/>
+      <rect x="92" y="112" width="328" height="252" rx="86" fill="url(#pink-dd64)"/>
+      <rect x="148" y="210" width="20" height="56" rx="10" fill="#1a1218"/>
+      <rect x="182" y="182" width="20" height="112" rx="10" fill="#1a1218"/>
+      <rect x="216" y="198" width="20" height="80" rx="10" fill="#1a1218"/>
+      <rect x="262" y="191" width="116" height="22" rx="11" fill="#1a1218"/>
+      <rect x="262" y="227" width="86" height="22" rx="11" fill="#1a1218"/>
+      <rect x="262" y="263" width="106" height="22" rx="11" fill="#1a1218"/>
+    </svg><span>64</span></div>
+          </div>
+        </div>
+        <div class="strip light">
+          <span class="strip-label">Fondo claro</span>
+          <div class="row">
+            <div class="cell"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="128" height="128" role="img" aria-label="Burbuja viva: icono de dock a 128 px sobre fondo claro">
+      <defs>
+      <linearGradient id="tile-dl128" gradientUnits="userSpaceOnUse" x1="40" y1="40" x2="472" y2="472">
+        <stop offset="0" stop-color="#261c2b"/>
+        <stop offset="1" stop-color="#120d12"/>
+      </linearGradient>
+      <linearGradient id="pink-dl128" gradientUnits="userSpaceOnUse" x1="90" y1="90" x2="430" y2="420">
+        <stop offset="0" stop-color="#f095c8"/>
+        <stop offset="1" stop-color="#d7a0b8"/>
+      </linearGradient>
+      <radialGradient id="halo-dl128" cx=".5" cy=".5" r=".5">
+        <stop offset="0" stop-color="#f095c8" stop-opacity=".45"/>
+        <stop offset="1" stop-color="#f095c8" stop-opacity="0"/>
+      </radialGradient>
+    </defs>
+      <rect x="40" y="40" width="432" height="432" rx="104" fill="url(#tile-dl128)"/>
+      <rect x="41.5" y="41.5" width="429" height="429" rx="102.5" fill="none" stroke="#3a2b40" stroke-width="3"/>
+      <ellipse cx="256" cy="244" rx="196" ry="172" fill="url(#halo-dl128)"/>
+      <path d="M 152 336 C 146 372 136 392 126 408 C 162 406 202 388 230 352 Z" fill="url(#pink-dl128)"/>
+      <rect x="92" y="112" width="328" height="252" rx="86" fill="url(#pink-dl128)"/>
+      <rect x="148" y="210" width="20" height="56" rx="10" fill="#1a1218"/>
+      <rect x="182" y="182" width="20" height="112" rx="10" fill="#1a1218"/>
+      <rect x="216" y="198" width="20" height="80" rx="10" fill="#1a1218"/>
+      <rect x="262" y="191" width="116" height="22" rx="11" fill="#1a1218"/>
+      <rect x="262" y="227" width="86" height="22" rx="11" fill="#1a1218"/>
+      <rect x="262" y="263" width="106" height="22" rx="11" fill="#1a1218"/>
+    </svg><span>128</span></div>
+            <div class="cell"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="64" height="64" role="img" aria-label="Burbuja viva: icono de dock a 64 px sobre fondo claro">
+      <defs>
+      <linearGradient id="tile-dl64" gradientUnits="userSpaceOnUse" x1="40" y1="40" x2="472" y2="472">
+        <stop offset="0" stop-color="#261c2b"/>
+        <stop offset="1" stop-color="#120d12"/>
+      </linearGradient>
+      <linearGradient id="pink-dl64" gradientUnits="userSpaceOnUse" x1="90" y1="90" x2="430" y2="420">
+        <stop offset="0" stop-color="#f095c8"/>
+        <stop offset="1" stop-color="#d7a0b8"/>
+      </linearGradient>
+      <radialGradient id="halo-dl64" cx=".5" cy=".5" r=".5">
+        <stop offset="0" stop-color="#f095c8" stop-opacity=".45"/>
+        <stop offset="1" stop-color="#f095c8" stop-opacity="0"/>
+      </radialGradient>
+    </defs>
+      <rect x="40" y="40" width="432" height="432" rx="104" fill="url(#tile-dl64)"/>
+      <rect x="41.5" y="41.5" width="429" height="429" rx="102.5" fill="none" stroke="#3a2b40" stroke-width="3"/>
+      <ellipse cx="256" cy="244" rx="196" ry="172" fill="url(#halo-dl64)"/>
+      <path d="M 152 336 C 146 372 136 392 126 408 C 162 406 202 388 230 352 Z" fill="url(#pink-dl64)"/>
+      <rect x="92" y="112" width="328" height="252" rx="86" fill="url(#pink-dl64)"/>
+      <rect x="148" y="210" width="20" height="56" rx="10" fill="#1a1218"/>
+      <rect x="182" y="182" width="20" height="112" rx="10" fill="#1a1218"/>
+      <rect x="216" y="198" width="20" height="80" rx="10" fill="#1a1218"/>
+      <rect x="262" y="191" width="116" height="22" rx="11" fill="#1a1218"/>
+      <rect x="262" y="227" width="86" height="22" rx="11" fill="#1a1218"/>
+      <rect x="262" y="263" width="106" height="22" rx="11" fill="#1a1218"/>
+    </svg><span>64</span></div>
+          </div>
+        </div>
+      </div>
+      <p class="size-note">Mismo cuadrado redondeado de 432 px con radio 104 en el lienzo de 512: el icono de dock y de la barra de aplicaciones.</p>
+    </section>
+
+    <section class="panel" aria-labelledby="tray-h">
+      <h2 id="tray-h">Bandeja · 32 / 22 / 16 px</h2>
+      <div class="strip dark">
+        <span class="strip-label">Panel oscuro (--bg)</span>
+        <div class="tray-row">
+          <div class="cell"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="32" height="32" role="img" aria-label="Burbuja viva: glifo de bandeja a 32 px">
+      <path d="M 120 96 H 392 Q 448 96 448 152 V 312 Q 448 368 392 368 H 292 L 216 452 L 234 368 H 120 Q 64 368 64 312 V 152 Q 64 96 120 96 Z" fill="#f095c8"/>
+      <rect x="158" y="176" width="52" height="112" rx="26" fill="#1a1218"/>
+      <rect x="230" y="140" width="52" height="184" rx="26" fill="#1a1218"/>
+      <rect x="302" y="162" width="52" height="140" rx="26" fill="#1a1218"/>
+    </svg><span>32</span></div>
+          <div class="cell"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="22" height="22" role="img" aria-label="Burbuja viva: glifo de bandeja a 22 px">
+      <path d="M 120 96 H 392 Q 448 96 448 152 V 312 Q 448 368 392 368 H 292 L 216 452 L 234 368 H 120 Q 64 368 64 312 V 152 Q 64 96 120 96 Z" fill="#f095c8"/>
+      <rect x="158" y="176" width="52" height="112" rx="26" fill="#1a1218"/>
+      <rect x="230" y="140" width="52" height="184" rx="26" fill="#1a1218"/>
+      <rect x="302" y="162" width="52" height="140" rx="26" fill="#1a1218"/>
+    </svg><span>22</span></div>
+          <div class="cell"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="16" height="16" role="img" aria-label="Burbuja viva: glifo de bandeja a 16 px">
+      <path d="M 120 96 H 392 Q 448 96 448 152 V 312 Q 448 368 392 368 H 292 L 216 452 L 234 368 H 120 Q 64 368 64 312 V 152 Q 64 96 120 96 Z" fill="#f095c8"/>
+      <rect x="158" y="176" width="52" height="112" rx="26" fill="#1a1218"/>
+      <rect x="230" y="140" width="52" height="184" rx="26" fill="#1a1218"/>
+      <rect x="302" y="162" width="52" height="140" rx="26" fill="#1a1218"/>
+    </svg><span>16</span></div>
+        </div>
+      </div>
+      <p class="size-note">Glifo simplificado sin marco para la bandeja del sistema (GTK/AppIndicator usa ~22 px).</p>
+    </section>
+
+    <section class="panel" aria-labelledby="var-h">
+      <h2 id="var-h">Variantes de silueta</h2>
+      <div class="variant-grid">
+        <div class="variant"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="96" height="96" role="img" aria-label="Burbuja viva: variante macOS de cuadrado redondeado a 96 px">
+      <defs>
+      <linearGradient id="tile-vm" gradientUnits="userSpaceOnUse" x1="40" y1="40" x2="472" y2="472">
+        <stop offset="0" stop-color="#261c2b"/>
+        <stop offset="1" stop-color="#120d12"/>
+      </linearGradient>
+      <linearGradient id="pink-vm" gradientUnits="userSpaceOnUse" x1="90" y1="90" x2="430" y2="420">
+        <stop offset="0" stop-color="#f095c8"/>
+        <stop offset="1" stop-color="#d7a0b8"/>
+      </linearGradient>
+      <radialGradient id="halo-vm" cx=".5" cy=".5" r=".5">
+        <stop offset="0" stop-color="#f095c8" stop-opacity=".45"/>
+        <stop offset="1" stop-color="#f095c8" stop-opacity="0"/>
+      </radialGradient>
+    </defs>
+      <rect x="40" y="40" width="432" height="432" rx="104" fill="url(#tile-vm)"/>
+      <rect x="41.5" y="41.5" width="429" height="429" rx="102.5" fill="none" stroke="#3a2b40" stroke-width="3"/>
+      <ellipse cx="256" cy="244" rx="196" ry="172" fill="url(#halo-vm)"/>
+      <path d="M 152 336 C 146 372 136 392 126 408 C 162 406 202 388 230 352 Z" fill="url(#pink-vm)"/>
+      <rect x="92" y="112" width="328" height="252" rx="86" fill="url(#pink-vm)"/>
+      <rect x="148" y="210" width="20" height="56" rx="10" fill="#1a1218"/>
+      <rect x="182" y="182" width="20" height="112" rx="10" fill="#1a1218"/>
+      <rect x="216" y="198" width="20" height="80" rx="10" fill="#1a1218"/>
+      <rect x="262" y="191" width="116" height="22" rx="11" fill="#1a1218"/>
+      <rect x="262" y="227" width="86" height="22" rx="11" fill="#1a1218"/>
+      <rect x="262" y="263" width="106" height="22" rx="11" fill="#1a1218"/>
+    </svg><span>macOS<br>cuadrado redondeado</span></div>
+        <div class="variant"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="96" height="96" role="img" aria-label="Burbuja viva: variante Linux circular a 96 px">
+      <defs>
+      <linearGradient id="tile-vr" gradientUnits="userSpaceOnUse" x1="40" y1="40" x2="472" y2="472">
+        <stop offset="0" stop-color="#261c2b"/>
+        <stop offset="1" stop-color="#120d12"/>
+      </linearGradient>
+      <linearGradient id="pink-vr" gradientUnits="userSpaceOnUse" x1="90" y1="90" x2="430" y2="420">
+        <stop offset="0" stop-color="#f095c8"/>
+        <stop offset="1" stop-color="#d7a0b8"/>
+      </linearGradient>
+      <radialGradient id="halo-vr" cx=".5" cy=".5" r=".5">
+        <stop offset="0" stop-color="#f095c8" stop-opacity=".45"/>
+        <stop offset="1" stop-color="#f095c8" stop-opacity="0"/>
+      </radialGradient>
+    </defs>
+      <circle cx="256" cy="256" r="216" fill="url(#tile-vr)"/>
+      <circle cx="256" cy="256" r="214.5" fill="none" stroke="#3a2b40" stroke-width="3"/>
+      <ellipse cx="256" cy="244" rx="196" ry="172" fill="url(#halo-vr)"/>
+      <path d="M 152 336 C 146 372 136 392 126 408 C 162 406 202 388 230 352 Z" fill="url(#pink-vr)"/>
+      <rect x="92" y="112" width="328" height="252" rx="86" fill="url(#pink-vr)"/>
+      <rect x="148" y="210" width="20" height="56" rx="10" fill="#1a1218"/>
+      <rect x="182" y="182" width="20" height="112" rx="10" fill="#1a1218"/>
+      <rect x="216" y="198" width="20" height="80" rx="10" fill="#1a1218"/>
+      <rect x="262" y="191" width="116" height="22" rx="11" fill="#1a1218"/>
+      <rect x="262" y="227" width="86" height="22" rx="11" fill="#1a1218"/>
+      <rect x="262" y="263" width="106" height="22" rx="11" fill="#1a1218"/>
+    </svg><span>Linux<br>círculo</span></div>
+      </div>
+      <p class="size-note">Mismo trazado interno; cambia solo el fondo (radio 104 px o círculo de r=216).</p>
+    </section>
+  </section>
+</main>
+</body>
+</html>

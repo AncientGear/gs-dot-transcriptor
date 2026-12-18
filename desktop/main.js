@@ -22,7 +22,7 @@ const { DEFAULT_SHORTCUT, loadSettings, loadWindowState, normalizeDaemonUrl, sav
 const { defaultTokenFile, expandHome, readToken, redactToken, sameOrigin } = require('./lib/auth');
 const { permissionCheckDecision, permissionGrant } = require('./lib/permissions');
 const { displayAudioForRequest, displayMediaPolicy } = require('./lib/display-media');
-const { createTrayIcon } = require('./lib/icon');
+const { createAppIcon, createTrayIcon } = require('./lib/icon');
 const { isShown, minimizeToDock, onRestored, revealWindow } = require('./lib/window');
 const { runSelfTest, REPORT_JSON, REPORT_PNG } = require('./lib/selftest');
 const { SystemAudioBridge } = require('./lib/system-audio');
@@ -347,7 +347,7 @@ function createOverlayWindow() {
     transparent: TRANSPARENT,
     backgroundColor: TRANSPARENT ? '#00000000' : '#120d12',
     title: 'GS Dot',
-    icon: createTrayIcon(), // shown in the dock while the panel is minimized
+    icon: createAppIcon(), // shown in the dock while the panel is minimized
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,

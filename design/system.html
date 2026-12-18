@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1440, initial-scale=1">
+<title>GS Transcriptor — Sistema de diseño</title>
+<style>
+  :root {
+    --bg: #120d12;
+    --surface: #1c1520;
+    --surface-2: #261c2b;
+    --line: #3a2b40;
+    --text: #f3e9f1;
+    --muted: #b39cb0;
+    --accent: #f095c8;
+    --accent-2: #d7a0b8;
+    --ok: #7fd6a4;
+    --warn: #f2c66d;
+    --bad: #ff7a90;
+    --radius: 14px;
+    --dock-w: min(58vw, 880px);
+    --dock-h: 46dvh;
+    color-scheme: dark;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background: radial-gradient(1200px 600px at 10% -10%, #2a1630 0%, transparent 60%), var(--bg);
+    color: var(--text);
+  }
+  h1, h2, h3, p { margin: 0; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .page { width: 1440px; margin: 0 auto; padding: 32px 40px 48px; display: grid; gap: 28px; }
+  .sys-head { display: flex; align-items: baseline; justify-content: space-between; gap: 24px; border-bottom: 1px solid var(--line); padding-bottom: 16px; }
+  .sys-head h1 { font-size: 1.5rem; letter-spacing: .02em; }
+  .sys-head p { color: var(--muted); font-size: .85rem; }
+  .block { display: grid; gap: 14px; }
+  .block > h2 { font-size: .75rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 600; }
+  .swatches { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  .swatch { display: grid; gap: 6px; padding: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+  .swatch .chip-color { height: 44px; border-radius: 8px; border: 1px solid var(--line); }
+  .swatch code { font-size: .8rem; color: var(--text); }
+  .swatch small { font-size: .7rem; color: var(--muted); }
+  .swatch .hex { font-size: .75rem; color: var(--accent); }
+  .type-row { display: grid; grid-template-columns: 190px 1fr; align-items: baseline; gap: 16px; padding: 8px 0; border-bottom: 1px dashed var(--line); }
+  .type-row span { color: var(--muted); font-size: .75rem; }
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; align-items: start; }
+  .panel { display: grid; gap: 12px; padding: 16px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+  .panel h3 { font-size: .95rem; }
+  .panel p { font-size: .8rem; color: var(--muted); line-height: 1.35; }
+  .space-row { display: grid; grid-template-columns: 64px 70px 1fr; align-items: center; gap: 12px; font-size: .75rem; color: var(--muted); }
+  .space-row i { display: block; height: 10px; background: var(--accent); border-radius: 2px; }
+  .radius-row { display: flex; gap: 12px; flex-wrap: wrap; }
+  .radius-box { width: 76px; height: 56px; background: var(--surface-2); border: 1px solid var(--line); display: grid; place-items: center; font-size: .7rem; color: var(--muted); }
+  .shadow-row { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  .shadow-demo { display: grid; place-items: center; height: 96px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+  .dot { inline-size: 14px; block-size: 14px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px var(--accent), 0 0 30px color-mix(in oklab, var(--accent) 50%, transparent); }
+  .panel-demo { inline-size: 70%; block-size: 44px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line); box-shadow: 0 20px 60px rgb(0 0 0 / .55); }
+  .motion-row { display: flex; align-items: center; gap: 16px; }
+  .live { inline-size: 10px; block-size: 10px; border-radius: 50%; background: var(--muted); display: inline-block; }
+  .live[data-state="listening"] { background: var(--bad); animation: pulse 1.2s ease-in-out infinite; }
+  .live[data-state="paused"] { background: var(--warn); }
+  .live[data-state="ready"] { background: var(--ok); }
+  @keyframes pulse { 50% { opacity: .35; } }
+  @media (prefers-reduced-motion: reduce) { .live[data-state="listening"] { animation: none; } }
+  .meter { block-size: 6px; inline-size: 220px; background: var(--surface-2); border-radius: 999px; overflow: hidden; }
+  .meter-fill { block-size: 100%; inline-size: 62%; background: linear-gradient(90deg, var(--accent-2), var(--accent)); transition: inline-size 90ms linear; }
+  .rule-line { border: 0; border-top: 1px solid var(--line); margin: 0; }
+
+  /* Core components, copied from web/styles.css */
+  .topbar { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 1rem 1.5rem; border-block-end: 1px solid var(--line); background: var(--surface); border-radius: var(--radius) var(--radius) 0 0; }
+  .brand { display: flex; align-items: center; gap: .75rem; }
+  .brand h1 { margin: 0; font-size: 1.15rem; letter-spacing: .02em; }
+  .brand small { color: var(--muted); font-weight: 400; }
+  .engines { display: flex; gap: .5rem; list-style: none; margin: 0; padding: 0; }
+  .chip { display: inline-flex; align-items: center; gap: .4rem; padding: .2rem .65rem; border-radius: 999px; background: var(--surface-2); color: var(--muted); font-size: .8rem; }
+  .chip::before { content: ""; inline-size: 8px; block-size: 8px; border-radius: 50%; background: var(--warn); }
+  .chip[data-status="ready"]::before { background: var(--ok); }
+  .chip[data-status="error"]::before { background: var(--bad); }
+
+  .demo-shell { display: grid; gap: 16px; }
+  .demo-row { display: flex; gap: 16px; flex-wrap: wrap; align-items: flex-start; }
+  .card { inline-size: min(420px, 100%); display: grid; gap: 1.25rem; padding: 1.5rem; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+  .card h2 { margin: 0; font-size: 1.05rem; }
+  .sources { border: 0; padding: 0; margin: 0; display: grid; gap: .6rem; }
+  .sources legend { color: var(--muted); font-size: .85rem; margin-block-end: .5rem; }
+  .option { display: flex; gap: .75rem; align-items: flex-start; padding: .75rem .9rem; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; }
+  .option:has(input:checked) { border-color: var(--accent); background: color-mix(in oklab, var(--accent) 8%, transparent); }
+  .option:has(input:disabled) { opacity: .6; cursor: not-allowed; }
+  .option input { accent-color: var(--accent); margin-block-start: .25rem; }
+  .option span { display: grid; gap: .15rem; }
+  .option small { color: var(--muted); }
+  .field { display: grid; gap: .35rem; color: var(--muted); font-size: .85rem; }
+  .hint { margin: 0; color: var(--muted); font-size: .8rem; }
+  .langs { display: grid; grid-template-columns: 1fr auto 1fr; gap: .75rem; align-items: end; }
+  .langs label { display: grid; gap: .35rem; color: var(--muted); font-size: .85rem; }
+  select { padding: .55rem .7rem; background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; color: var(--text); font: inherit; }
+  .swap { block-size: 2.4rem; inline-size: 2.4rem; background: var(--surface-2); border: 1px solid var(--line); border-radius: 50%; cursor: pointer; color: var(--text); }
+  .transport { display: flex; gap: .6rem; flex-wrap: wrap; }
+  .btn { display: inline-flex; align-items: center; gap: .5rem; padding: .65rem 1.1rem; background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px; cursor: pointer; color: var(--text); font: inherit; }
+  .btn:disabled { opacity: .4; cursor: not-allowed; }
+  .btn.play:not(:disabled) { background: var(--accent); border-color: var(--accent); color: #1a1218; font-weight: 600; }
+  .btn.stop:not(:disabled) { border-color: var(--bad); }
+  .btn.ghost { justify-self: start; background: transparent; }
+  .btn.play.loading { position: relative; }
+  .btn.play.loading::after { content: "cargando modelo"; margin-inline-start: .35rem; font-size: .7rem; font-weight: 400; color: var(--muted); }
+  .status { margin: 0; color: var(--muted); font-size: .9rem; min-block-size: 1.3em; }
+  .auth { margin: 0; padding: .6rem .75rem; border: 1px solid var(--bad); border-inline-start-width: 4px; border-radius: 8px; background: color-mix(in oklab, var(--bad) 12%, var(--surface)); color: var(--text); font-size: .9rem; line-height: 1.35; }
+  .accounts-note { margin: 0; padding: .45rem .55rem; border: 1px solid var(--warn); border-inline-start-width: 4px; border-radius: 8px; background: color-mix(in oklab, var(--warn) 10%, var(--surface)); font-size: .78rem; line-height: 1.35; }
+
+  .panel-live { background: color-mix(in oklab, var(--surface) 94%, transparent); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 20px 60px rgb(0 0 0 / .55); overflow: hidden; }
+  .panel-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .55rem .75rem .55rem 1rem; border-block-end: 1px solid var(--line); }
+  .panel-head h2 { margin: 0; font-size: .95rem; display: flex; align-items: center; gap: .5rem; }
+  .panel-actions { display: flex; gap: .25rem; }
+  .icon { inline-size: 2rem; block-size: 2rem; background: transparent; border: 0; border-radius: 8px; color: var(--muted); cursor: pointer; font: inherit; }
+  .icon:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
+  .icon:disabled { opacity: .35; cursor: not-allowed; }
+  .columns { display: grid; grid-template-columns: 1fr 1fr; }
+  .columns section { display: grid; grid-template-rows: auto 1fr; min-inline-size: 0; }
+  .columns section + section { border-inline-start: 1px solid var(--line); }
+  .columns h3 { margin: 0; padding: .5rem 1rem; font-size: .75rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+  .tag { padding: .05rem .4rem; border-radius: 4px; background: var(--surface-2); font-size: .7rem; }
+  .lines { list-style: none; margin: 0; padding: 0 1rem 1rem; display: grid; align-content: start; gap: .6rem; font-size: 1.05rem; line-height: 1.45; }
+  .lines li { display: grid; grid-template-columns: auto 1fr; gap: .6rem; }
+  .lines .lang { font-size: .65rem; color: var(--muted); padding-block-start: .35rem; }
+  .lines li:last-child .text { color: var(--text); }
+  .lines li .text { color: color-mix(in oklab, var(--text) 82%, var(--bg)); }
+  #lines-dst li .text { color: var(--accent-2); }
+  #lines-dst li:last-child .text { color: var(--accent); }
+  #lines-dst li.pending .text::after { content: "traduciendo…"; color: var(--muted); font-style: italic; }
+  #lines-dst li.pending ~ li.pending { display: none; }
+  #lines-dst li.same .text { font-style: italic; }
+  #lines-dst li.failed .text { color: var(--bad); font-size: .85rem; }
+  .lines li.partial .lang { opacity: .6; }
+  #lines-src li.partial .tail { color: var(--muted); font-style: italic; }
+  #lines-src li.partial .text { color: color-mix(in oklab, var(--text) 78%, var(--bg)); }
+  #lines-dst li.partial .text { color: var(--muted); }
+  #lines-src li.provisional .text { color: color-mix(in oklab, var(--text) 85%, var(--bg)); }
+
+  .settings { display: grid; gap: .55rem; padding: .6rem .75rem .75rem; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+  .settings-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+  .settings-head h2 { margin: 0; font-size: .95rem; }
+  .tabs { display: flex; gap: .25rem; }
+  .tab { padding: .25rem .6rem; background: transparent; border: 1px solid transparent; border-radius: 8px; color: var(--muted); font-size: .8rem; cursor: pointer; font: inherit; }
+  .tab:hover { color: var(--text); }
+  .tab[aria-selected="true"] { background: var(--surface-2); border-color: var(--line); color: var(--text); }
+  .pane { display: grid; gap: .55rem; align-content: start; }
+  .settings-current { margin: 0; color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; }
+  .settings-current strong { color: var(--text); font-weight: 600; }
+  .settings input[type="search"] { inline-size: 100%; padding: .4rem .55rem; background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; color: var(--text); font: inherit; }
+  .model-list { display: grid; gap: .1rem; }
+  .model-list h3 { position: sticky; top: 0; margin: .35rem 0 .15rem; padding: .15rem .2rem; background: var(--surface); font-size: .7rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+  .model { display: flex; align-items: center; gap: .5rem; padding: .3rem .45rem; border-radius: 8px; cursor: pointer; }
+  .model:hover { background: var(--surface-2); }
+  .model input { accent-color: var(--accent); }
+  .model-name { font-size: .85rem; }
+  .model small { margin-inline-start: auto; color: var(--muted); font-size: .7rem; }
+  .state { margin-inline-start: auto; padding: .05rem .45rem; border-radius: 999px; background: var(--surface-2); color: var(--muted); font-size: .7rem; }
+  .state[data-connected="true"] { color: var(--ok); }
+  .account { display: grid; gap: .35rem; padding: .55rem .6rem; border: 1px solid var(--line); border-radius: 10px; background: color-mix(in oklab, var(--surface-2) 45%, transparent); }
+  .account-head { display: flex; align-items: center; gap: .5rem; }
+  .account-head strong { font-size: .9rem; }
+  .provider-id { color: var(--muted); font-size: .7rem; overflow-wrap: anywhere; }
+  .account-actions { display: flex; flex-wrap: wrap; gap: .35rem; }
+  .account-actions .btn { padding: .35rem .6rem; font-size: .8rem; }
+  .account-flow { display: grid; gap: .35rem; margin-block-start: .2rem; padding-block-start: .35rem; border-block-start: 1px dashed var(--line); }
+  .account-flow p { margin: 0; font-size: .8rem; color: var(--text); }
+  .account-device { display: flex; align-items: center; gap: .4rem; font-size: .8rem; flex-wrap: wrap; }
+  .account-device code { font-size: .85rem; letter-spacing: .12em; color: var(--accent); }
+  .account-device .btn { padding: .2rem .5rem; font-size: .72rem; }
+  .account-cancel { justify-self: start; padding: .25rem .55rem; font-size: .75rem; }
+  .account-cancel:disabled { opacity: .55; cursor: default; }
+  .sr-only { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .code-note { font-size: .75rem; color: var(--muted); }
+  .code-note code { color: var(--accent); }
+</style>
+</head>
+<body>
+<main class="page">
+  <header class="sys-head">
+    <div>
+      <h1>GS Transcriptor — Sistema de diseño</h1>
+      <p>Tokens y componentes sincronizados desde <code>web/styles.css</code> · tema oscuro ciruela/rosa</p>
+    </div>
+    <p>1440 px · autosuficiente · sin URLs externas</p>
+  </header>
+
+  <section class="block" aria-labelledby="t-colors">
+    <h2 id="t-colors">Colors · 11 tokens</h2>
+    <div class="swatches">
+      <div class="swatch"><div class="chip-color" style="background:#120d12"></div><code>--bg</code><span class="hex">#120d12</span><small>Fondo de página</small></div>
+      <div class="swatch"><div class="chip-color" style="background:#1c1520"></div><code>--surface</code><span class="hex">#1c1520</span><small>Tarjetas y panel</small></div>
+      <div class="swatch"><div class="chip-color" style="background:#261c2b"></div><code>--surface-2</code><span class="hex">#261c2b</span><small>Controles y chips</small></div>
+      <div class="swatch"><div class="chip-color" style="background:#3a2b40"></div><code>--line</code><span class="hex">#3a2b40</span><small>Bordes y separadores</small></div>
+      <div class="swatch"><div class="chip-color" style="background:#f3e9f1"></div><code>--text</code><span class="hex">#f3e9f1</span><small>Texto principal</small></div>
+      <div class="swatch"><div class="chip-color" style="background:#b39cb0"></div><code>--muted</code><span class="hex">#b39cb0</span><small>Texto secundario</small></div>
+      <div class="swatch"><div class="chip-color" style="background:#f095c8"></div><code>--accent</code><span class="hex">#f095c8</span><small>Acento rosa</small></div>
+      <div class="swatch"><div class="chip-color" style="background:#d7a0b8"></div><code>--accent-2</code><span class="hex">#d7a0b8</span><small>Malva, degradado</small></div>
+      <div class="swatch"><div class="chip-color" style="background:#7fd6a4"></div><code>--ok</code><span class="hex">#7fd6a4</span><small>Estado listo</small></div>
+      <div class="swatch"><div class="chip-color" style="background:#f2c66d"></div><code>--warn</code><span class="hex">#f2c66d</span><small>Aviso / pausa</small></div>
+      <div class="swatch"><div class="chip-color" style="background:#ff7a90"></div><code>--bad</code><span class="hex">#ff7a90</span><small>Error / detener</small></div>
+      <div class="swatch"><div class="chip-color" style="background:radial-gradient(circle at 50% 50%, #2a1630 0%, #120d12 100%)"></div><code>literal</code><span class="hex">#2a1630 · #1a1218</span><small>Halo de fondo · tinta sobre acento</small></div>
+    </div>
+  </section>
+
+  <section class="block" aria-labelledby="t-type">
+    <h2 id="t-type">Typography</h2>
+    <div style="font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif">
+      <div class="type-row"><span>1.15rem · 600 · .02em</span><strong style="font-size:1.15rem;letter-spacing:.02em">GS Dot · Transcriptor</strong></div>
+      <div class="type-row"><span>1.05rem · 400 · 1.45</span><p style="font-size:1.05rem;line-height:1.45">We are live from the studio and the translation appears while you speak.</p></div>
+      <div class="type-row"><span>.95rem · 600</span><h3 style="font-size:.95rem">Ajustes: modelo y cuentas</h3></div>
+      <div class="type-row"><span>.9rem · 400 · 1.35</span><p style="font-size:.9rem;line-height:1.35">Escuchando el audio del sistema con Whisper en GPU.</p></div>
+      <div class="type-row"><span>.85rem · 400</span><p style="font-size:.85rem">Fuente de audio · micrófono</p></div>
+      <div class="type-row"><span>.8rem · 400</span><p style="font-size:.8rem;color:var(--muted)">La traducción usa el motor configurado en el panel.</p></div>
+      <div class="type-row"><span>.75rem uppercase · .08em</span><h3 style="font-size:.75rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)">Transcripción · Traducción</h3></div>
+      <div class="type-row"><span>.7rem · 400</span><p style="font-size:.7rem;color:var(--muted)">whisper-small · listo</p></div>
+      <div class="type-row"><span>.65rem · 400</span><p style="font-size:.65rem;color:var(--muted)">EN · ES</p></div>
+      <div class="type-row"><span>.85rem · .12em</span><code style="font-size:.85rem;letter-spacing:.12em;color:var(--accent)">K7M4-QX2B</code></div>
+    </div>
+  </section>
+
+  <div class="two-col">
+    <section class="panel" aria-labelledby="t-space">
+      <h2 id="t-space" style="font-size:.75rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)">Spacing</h2>
+      <div class="space-row"><code>.25rem</code><span>4 px</span><i style="width:4px"></i></div>
+      <div class="space-row"><code>.5rem</code><span>8 px</span><i style="width:8px"></i></div>
+      <div class="space-row"><code>.75rem</code><span>12 px</span><i style="width:12px"></i></div>
+      <div class="space-row"><code>1rem</code><span>16 px</span><i style="width:16px"></i></div>
+      <div class="space-row"><code>1.25rem</code><span>20 px</span><i style="width:20px"></i></div>
+      <div class="space-row"><code>1.5rem</code><span>24 px</span><i style="width:24px"></i></div>
+      <div class="space-row"><code>2rem</code><span>32 px</span><i style="width:32px"></i></div>
+      <p>Dock de subtítulos: <code>--dock-w: min(58vw, 880px)</code> · <code>--dock-h: 46dvh</code></p>
+    </section>
+
+    <div style="display:grid;gap:24px">
+      <section class="panel" aria-labelledby="t-radius">
+        <h2 id="t-radius" style="font-size:.75rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)">Radius</h2>
+        <div class="radius-row">
+          <div class="radius-box" style="border-radius:14px">14px</div>
+          <div class="radius-box" style="border-radius:10px">10px</div>
+          <div class="radius-box" style="border-radius:8px">8px</div>
+          <div class="radius-box" style="border-radius:4px">4px</div>
+          <div class="radius-box" style="border-radius:999px">999px</div>
+          <div class="radius-box" style="border-radius:50%">50%</div>
+        </div>
+        <p><code>--radius: 14px</code> para tarjetas y subtítulos; 10 px controles, 8 px campos, 4 px etiquetas, píldoras y círculos.</p>
+      </section>
+
+      <section class="panel" aria-labelledby="t-motion">
+        <h2 id="t-motion" style="font-size:.75rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)">Motion</h2>
+        <div class="motion-row">
+          <span>Escuchando</span><span class="live" data-state="listening" aria-hidden="true"></span>
+          <span>Pausa</span><span class="live" data-state="paused" aria-hidden="true"></span>
+          <span>Listo</span><span class="live" data-state="ready" aria-hidden="true"></span>
+        </div>
+        <div class="motion-row"><span class="code-note">Medidor</span><div class="meter" role="img" aria-label="Nivel de audio al 62 por ciento"><div class="meter-fill"></div></div></div>
+        <p>Pulso <code>1.2s ease-in-out infinite</code> (opacidad al 35 % en el 50 %) · medidor <code>90ms linear</code> · con <code>prefers-reduced-motion: reduce</code> el pulso se apaga.</p>
+      </section>
+    </div>
+  </div>
+
+  <section class="panel" aria-labelledby="t-shadows">
+    <h2 id="t-shadows" style="font-size:.75rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)">Shadows</h2>
+    <div class="shadow-row">
+      <div class="shadow-demo"><span class="dot" aria-hidden="true"></span></div>
+      <div class="shadow-demo"><div class="panel-demo"></div></div>
+    </div>
+    <p><code>.dot</code>: <code>0 0 12px var(--accent), 0 0 30px color-mix(in oklab, var(--accent) 50%, transparent)</code> · <code>#captions</code>: <code>0 20px 60px rgb(0 0 0 / .55)</code></p>
+  </section>
+
+  <section class="block" aria-labelledby="t-components">
+    <h2 id="t-components">Components</h2>
+
+    <div class="topbar" role="banner">
+      <div class="brand">
+        <span class="dot" aria-hidden="true"></span>
+        <h1>GS Dot <small>· Transcriptor</small></h1>
+      </div>
+      <ul class="engines" aria-label="Estado de motores">
+        <li class="chip" data-status="ready">Whisper GPU</li>
+        <li class="chip">Traducción</li>
+        <li class="chip" data-status="error">Micrófono</li>
+      </ul>
+    </div>
+
+    <div class="demo-shell">
+      <div class="demo-row">
+        <form class="card" aria-label="Configuración de escucha (demostración)">
+          <h2>Antes de escuchar</h2>
+          <fieldset class="sources">
+            <legend>Fuente de audio</legend>
+            <label class="option">
+              <input type="radio" name="source" checked>
+              <span>Audio del sistema<small>Lo que suena en tu equipo</small></span>
+            </label>
+            <label class="option">
+              <input type="radio" name="source">
+              <span>Micrófono<small>Tu voz y la de la sala</small></span>
+            </label>
+            <label class="option">
+              <input type="radio" name="source" disabled>
+              <span>Entrada virtual<small>No disponible sin PipeWire</small></span>
+            </label>
+          </fieldset>
+
+          <div class="langs">
+            <label>Idioma original
+              <select><option>Detectar (auto)</option><option>English</option><option>Español</option></select>
+            </label>
+            <button type="button" class="swap" aria-label="Intercambiar idiomas">⇄</button>
+            <label>Traducir a
+              <select><option>Español</option><option>English</option></select>
+            </label>
+          </div>
+          <p class="hint">El modelo se descarga la primera vez que iniciás.</p>
+
+          <div class="transport">
+            <button type="button" class="btn play">▶ Escuchar</button>
+            <button type="button" class="btn stop">■ Detener</button>
+            <button type="button" class="btn ghost">Ocultar panel</button>
+          </div>
+          <div class="meter" role="img" aria-label="Nivel de audio"><div class="meter-fill"></div></div>
+          <p class="status">Escuchando el audio del sistema…</p>
+          <p class="auth">El motor de traducción no respondió. Revisá la pestaña Cuentas o volvé a intentar.</p>
+          <button type="button" class="btn play loading" disabled>▶ Escuchar</button>
+        </form>
+
+        <div style="display:grid;gap:16px;flex:1;min-inline-size:420px">
+          <div class="panel-live" id="captions" role="region" aria-label="Subtítulos en vivo (demostración)">
+            <div class="panel-head">
+              <h2><span class="live" data-state="listening" aria-hidden="true"></span> En vivo</h2>
+              <div class="panel-actions">
+                <button type="button" class="icon" aria-label="Copiar todo" title="Copiar todo">⎘</button>
+                <button type="button" class="icon" aria-label="Limpiar" title="Limpiar">⌫</button>
+                <button type="button" class="icon" aria-label="Ajustes: modelo y cuentas" title="Ajustes">⚙</button>
+              </div>
+            </div>
+            <div class="columns">
+              <section aria-labelledby="src-h">
+                <h3 id="src-h">Transcripción <span class="tag">EN</span></h3>
+                <ul class="lines" id="lines-src">
+                  <li><span class="lang">EN</span><span class="text">Let's start with the demo you asked for.</span></li>
+                  <li class="provisional"><span class="lang">EN</span><span class="text">The live panel keeps the last line</span></li>
+                  <li class="partial"><span class="lang">EN</span><span class="text">visible while you <span class="tail">keep talking</span></span></li>
+                </ul>
+              </section>
+              <section aria-labelledby="dst-h">
+                <h3 id="dst-h">Traducción <span class="tag">ES</span></h3>
+                <ul class="lines" id="lines-dst">
+                  <li><span class="lang">ES</span><span class="text">Empecemos con la demo que pediste.</span></li>
+                  <li><span class="lang">ES</span><span class="text">El panel en vivo mantiene la última línea</span></li>
+                  <li class="partial"><span class="lang">ES</span><span class="text">visible mientras seguís hablando</span></li>
+                  <li class="pending"><span class="lang">ES</span><span class="text"></span></li>
+                </ul>
+              </section>
+            </div>
+          </div>
+
+          <div class="settings" aria-label="Ajustes (demostración)">
+            <div class="settings-head">
+              <h2>Ajustes</h2>
+              <button type="button" class="icon" aria-label="Cerrar ajustes">✕</button>
+            </div>
+            <div class="tabs" role="tablist" aria-label="Secciones de ajustes">
+              <button type="button" class="tab" role="tab" aria-selected="true">Modelo</button>
+              <button type="button" class="tab" role="tab" aria-selected="false">Cuentas</button>
+            </div>
+            <div class="pane" role="tabpanel">
+              <p class="settings-current">Modelo actual: <strong>claude-sonnet</strong> (gentle-shell rpc)</p>
+              <input type="search" aria-label="Buscar modelo" placeholder="Buscar modelo…" value="claude">
+              <div class="model-list">
+                <h3>Recomendados</h3>
+                <label class="model"><input type="radio" name="model" checked><span class="model-name">claude-sonnet</span><small>rápido</small></label>
+                <label class="model"><input type="radio" name="model"><span class="model-name">gpt-4o-mini</span><small>económico</small></label>
+                <h3>Todos</h3>
+                <label class="model"><input type="radio" name="model"><span class="model-name">claude-opus</span><small>preciso</small></label>
+              </div>
+              <p class="settings-error">No se pudo listar los modelos: revisá la conexión con el daemon.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="demo-row">
+        <div class="account" style="min-inline-size:300px;max-inline-size:360px">
+          <div class="account-head">
+            <strong>Cuenta de Anthropic</strong>
+            <span class="state" data-connected="true">Conectada</span>
+          </div>
+          <span class="provider-id">claude-bridge · token local</span>
+          <div class="account-actions">
+            <button type="button" class="btn">Cerrar sesión</button>
+            <button type="button" class="btn ghost">Verificar</button>
+          </div>
+        </div>
+
+        <div class="account" style="min-inline-size:300px;max-inline-size:360px">
+          <div class="account-head">
+            <strong>Cuenta de OpenAI</strong>
+            <span class="state">Sin conectar</span>
+          </div>
+          <span class="provider-id">openai · device code</span>
+          <div class="account-flow">
+            <p>Entrá a la página de verificación e ingresá el código:</p>
+            <div class="account-device">
+              <code>K7M4-QX2B</code>
+              <button type="button" class="btn">Copiar código</button>
+            </div>
+            <button type="button" class="btn account-cancel" disabled>Cancelar</button>
+          </div>
+        </div>
+
+        <div style="display:grid;gap:10px;max-inline-size:360px">
+          <p class="accounts-note">La sesión vence en 10 minutos: volvé a iniciar sesión desde Cuentas si el motor deja de traducir.</p>
+          <p class="status"><span class="sr-only">Estado accesible:</span>Traduciendo 3 líneas · Whisper small · 4318</p>
+          <p class="status"><span class="live" data-state="paused" aria-hidden="true"></span> Pausado por el atajo global</p>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+</body>
+</html>
