@@ -174,3 +174,6 @@ the browser. Builds on main @ 89095fd.
   of bin/ and lib/ counts as whole-file delete + add); no authority created. User decision: "Verificador
   independiente y publicar (recomendado)" — this candidate is left without native review on purpose; an independent
   verifier checks the rename before push + v0.2.0.
+- **L12** (T5 verified): independent verification of 8dcbe7c — S8, S7 and the rename-affected S2–S6 met; suites
+  13/27/12/10 ok; grep survivors only the intended ones; purge semantics per mode confirmed; live nohup e2e on port
+  4474 (token in ~/.config/gs-dot, /health ok, /api/status 401, clean uninstall). No findings.
