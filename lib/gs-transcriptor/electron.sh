@@ -3,23 +3,23 @@
 
 desktop_require_node_npm() {
 	if ! command -v node >/dev/null 2>&1; then
-		printf 'gs-transcriptor: error: falta Node.js 18 o superior; instalalo y volvé a correr install.sh\n' >&2
+		printf 'gs-transcriptor: error: falta Node.js 22 o superior; instalalo y volvé a correr install.sh\n' >&2
 		return 1
 	fi
 	desktop_node_version=$(node --version 2>/dev/null || true)
 	desktop_node_major=$(printf '%s\n' "$desktop_node_version" | sed -n '1s/^v\{0,1\}\([0-9][0-9]*\).*$/\1/p')
 	case "$desktop_node_major" in
 		''|*[!0-9]*)
-			printf 'gs-transcriptor: error: no pude detectar la versión de Node.js; necesitás Node.js 18 o superior\n' >&2
+			printf 'gs-transcriptor: error: no pude detectar la versión de Node.js; necesitás Node.js 22 o superior\n' >&2
 			return 1
 			;;
 	esac
-	if [ "$desktop_node_major" -lt 18 ]; then
-		printf 'gs-transcriptor: error: necesitás Node.js 18 o superior (tenés %s); actualizá Node.js y volvé a correr install.sh\n' "$desktop_node_version" >&2
+	if [ "$desktop_node_major" -lt 22 ]; then
+		printf 'gs-transcriptor: error: necesitás Node.js 22 o superior (tenés %s); actualizá Node.js y volvé a correr install.sh\n' "$desktop_node_version" >&2
 		return 1
 	fi
 	if ! command -v npm >/dev/null 2>&1; then
-		printf 'gs-transcriptor: error: falta npm (viene con Node.js 18 o superior); instalá Node.js con npm y volvé a correr install.sh\n' >&2
+		printf 'gs-transcriptor: error: falta npm (viene con Node.js 22 o superior); instalá Node.js con npm y volvé a correr install.sh\n' >&2
 		return 1
 	fi
 	return 0

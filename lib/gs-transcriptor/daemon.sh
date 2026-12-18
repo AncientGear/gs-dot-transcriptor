@@ -140,12 +140,19 @@ daemon_env_pairs() {
 		printf 'TRANSLATOR=none\n'
 	else
 		printf 'TRANSLATOR_CMD=%s\n' "$ENGINE"
+		if gs_transcriptor_is_local_engine "$ENGINE"; then
+			printf 'GS_DOT_ENGINE_HOME=%s\n' "$GS_TRANSCRIPTOR_ENGINE_HOME"
+			printf 'GS_DOT_PI_SDK=%s\n' "$GS_TRANSCRIPTOR_ENGINE_SDK"
+		fi
 	fi
 	printf 'GS_DOT_CONFIG_DIR=%s\n' "$GS_TRANSCRIPTOR_DAEMON_CONFIG_DIR"
 }
 
 daemon_write_env() {
 	daemon_env_gpu=$1
+	if gs_transcriptor_is_local_engine "${ENGINE:-}"; then
+		gs_transcriptor_ensure_engine_home || exit 1
+	fi
 	if ! mkdir -p "$GS_TRANSCRIPTOR_CONFIG_DIR"; then
 		printf 'gs-transcriptor: error: no pude crear %s\n' "$GS_TRANSCRIPTOR_CONFIG_DIR" >&2
 		exit 1

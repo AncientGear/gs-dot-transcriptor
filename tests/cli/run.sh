@@ -24,6 +24,11 @@ assert_contains() {
 		*) fail "$3: expected to contain [$2], got [$1]" ;;
 	esac
 }
+assert_not_contains() {
+	case "$1" in
+		*"$2"*) fail "$3: did not expect [$2]" ;;
+	esac
+}
 file_mode() {
 	if stat -c %a "$1" >/dev/null 2>&1; then
 		stat -c %a "$1"
@@ -95,6 +100,46 @@ printf 'npm noise stderr\n' >&2
 exit "${STUB_NPM_EXIT:-0}"
 EOF
 	chmod +x "$1/npm"
+}
+engine_npm_stub() {
+	cat >"$1/npm" <<'EOF'
+#!/bin/sh
+printf 'npm cwd=%s args=%s\n' "$(pwd)" "$*" >>"${STUB_LOG:-/dev/null}"
+printf 'npm noise stdout\n'
+printf 'npm noise stderr\n' >&2
+case "$*" in
+	*pi-coding-agent*)
+		if [ "${STUB_ENGINE_NPM_EXIT:-0}" = 0 ]; then
+			rm -rf node_modules
+			mkdir -p node_modules/.bin node_modules/@earendil-works/pi-coding-agent
+			printf '#!/bin/sh\nexit 0\n' >node_modules/.bin/pi
+			chmod +x node_modules/.bin/pi
+			printf '{"name":"@earendil-works/pi-coding-agent","version":"1.8.0"}\n' >node_modules/@earendil-works/pi-coding-agent/package.json
+		fi
+		exit "${STUB_ENGINE_NPM_EXIT:-0}" ;;
+esac
+rm -rf node_modules
+mkdir -p node_modules
+exit "${STUB_NPM_EXIT:-0}"
+EOF
+	chmod +x "$1/npm"
+}
+gentle_shell_stub() {
+	cat >"$1/gentle-shell" <<'EOF'
+#!/bin/sh
+printf 'gentle-shell %s\n' "$*" >>"${STUB_LOG:-/dev/null}"
+exit 0
+EOF
+	chmod +x "$1/gentle-shell"
+}
+docker_stub() {
+	cat >"$1/docker" <<'EOF'
+#!/bin/sh
+printf 'docker %s\n' "$*" >>"${STUB_LOG:-/dev/null}"
+if [ "${1:-}" = "info" ]; then [ "${STUB_DOCKER_INFO:-ok}" = ok ]; exit $?; fi
+exit 0
+EOF
+	chmod +x "$1/docker"
 }
 udd_stub() {
 	cat >"$1/update-desktop-database" <<'EOF'
@@ -310,7 +355,7 @@ HOME="$H" PATH="$MP:$H/.local/bin" GS_TRANSCRIPTOR_SOURCE="$ROOT" GS_TRANSCRIPTO
 rc=$?
 set -e
 [ "$rc" -ne 0 ] || fail "install without node should fail"
-assert_eq "$(cat "$TMP_ROOT/err")" "gs-transcriptor: error: falta Node.js 18 o superior; instalalo y volvé a correr install.sh" "missing node error"
+assert_eq "$(cat "$TMP_ROOT/err")" "gs-transcriptor: error: falta Node.js 22 o superior; instalalo y volvé a correr install.sh" "missing node error"
 [ -x "$H/.local/share/gs-transcriptor/app/bin/gs-transcriptor" ] || fail "CLI files missing after node failure"
 [ -L "$H/.local/bin/gs-transcriptor" ] || fail "bin link missing after node failure"
 [ ! -e "$H/.local/share/applications/gs-transcriptor.desktop" ] || fail "menu entry created despite node failure"
@@ -327,7 +372,7 @@ HOME="$H" PATH="$MP:$H/.local/bin" STUB_LOG="$H/stub.log" GS_TRANSCRIPTOR_SOURCE
 rc=$?
 set -e
 [ "$rc" -ne 0 ] || fail "install with old node should fail"
-assert_eq "$(cat "$TMP_ROOT/err")" "gs-transcriptor: error: necesitás Node.js 18 o superior (tenés v16.20.2); actualizá Node.js y volvé a correr install.sh" "old node error"
+assert_eq "$(cat "$TMP_ROOT/err")" "gs-transcriptor: error: necesitás Node.js 22 o superior (tenés v16.20.2); actualizá Node.js y volvé a correr install.sh" "old node error"
 [ -x "$H/.local/share/gs-transcriptor/app/bin/gs-transcriptor" ] || fail "CLI files missing after old node failure"
 [ -L "$H/.local/bin/gs-transcriptor" ] || fail "bin link missing after old node failure"
 case "$(cat "$H/stub.log" 2>/dev/null || true)" in
@@ -335,22 +380,41 @@ case "$(cat "$H/stub.log" 2>/dev/null || true)" in
 esac
 pass "old Node (<18) fails with exact Spanish error before npm"
 
+H=$(new_home t5-node-21)
+MP=$(min_path t5-node-21)
+node_stub "$MP" v21.7.0
+npm_stub "$MP"
+: >"$H/stub.log"
+set +e
+HOME="$H" PATH="$MP:$H/.local/bin" STUB_LOG="$H/stub.log" GS_TRANSCRIPTOR_SOURCE="$ROOT" GS_TRANSCRIPTOR_SKIP_NPM=0 \
+	"$SH" "$ROOT/install.sh" >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "install with Node 21 should fail"
+assert_eq "$(cat "$TMP_ROOT/err")" "gs-transcriptor: error: necesitás Node.js 22 o superior (tenés v21.7.0); actualizá Node.js y volvé a correr install.sh" "Node 21 error"
+[ -x "$H/.local/share/gs-transcriptor/app/bin/gs-transcriptor" ] && [ -L "$H/.local/bin/gs-transcriptor" ] || fail "CLI missing after Node 21 failure"
+case "$(cat "$H/stub.log" 2>/dev/null || true)" in
+	*npm*) fail "npm ran with Node 21" ;;
+esac
+[ ! -e "$H/.local/share/gs-transcriptor/engine" ] || fail "Node 21 installed the local engine"
+pass "Node 21 fails with exact Node 22 Spanish error before npm"
+
 H=$(new_home t2-npm-missing)
 MP=$(min_path npm-missing)
-node_stub "$MP" v20.11.0
+node_stub "$MP" v22.11.0
 set +e
 HOME="$H" PATH="$MP:$H/.local/bin" GS_TRANSCRIPTOR_SOURCE="$ROOT" GS_TRANSCRIPTOR_SKIP_NPM=0 \
 	"$SH" "$ROOT/install.sh" >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
 rc=$?
 set -e
 [ "$rc" -ne 0 ] || fail "install without npm should fail"
-assert_eq "$(cat "$TMP_ROOT/err")" "gs-transcriptor: error: falta npm (viene con Node.js 18 o superior); instalá Node.js con npm y volvé a correr install.sh" "missing npm error"
+assert_eq "$(cat "$TMP_ROOT/err")" "gs-transcriptor: error: falta npm (viene con Node.js 22 o superior); instalá Node.js con npm y volvé a correr install.sh" "missing npm error"
 [ -x "$H/.local/share/gs-transcriptor/app/bin/gs-transcriptor" ] && [ -L "$H/.local/bin/gs-transcriptor" ] || fail "CLI missing after npm failure"
 pass "missing npm fails with exact Spanish error and keeps the CLI"
 
 H=$(new_home t2-npm-ci)
 MP=$(min_path npm-ci)
-node_stub "$MP" v20.11.0
+node_stub "$MP" v22.11.0
 npm_stub "$MP"
 udd_stub "$MP"
 : >"$H/stub.log"
@@ -372,7 +436,7 @@ cp -R "$ROOT/lib/." "$SRC/lib/"
 cp "$ROOT/desktop/package.json" "$SRC/desktop/package.json"
 H=$(new_home t2-npm-install)
 MP=$(min_path npm-install)
-node_stub "$MP" v20.11.0
+node_stub "$MP" v22.11.0
 npm_stub "$MP"
 udd_stub "$MP"
 : >"$H/stub.log"
@@ -388,11 +452,12 @@ HOME="$H" PATH="$MP:$H/.local/bin" GS_TRANSCRIPTOR_SOURCE="$ROOT" GS_TRANSCRIPTO
 [ -x "$H/.local/share/gs-transcriptor/app/bin/gs-transcriptor" ] || fail "skip-npm install missing CLI"
 [ -f "$H/.local/share/applications/gs-transcriptor.desktop" ] || fail "skip-npm install missing menu entry"
 [ ! -e "$H/.local/share/gs-transcriptor/app/desktop/node_modules" ] || fail "skip-npm install had node_modules"
+[ ! -e "$H/.local/share/gs-transcriptor/engine" ] || fail "skip-npm install installed the local engine"
 pass "GS_TRANSCRIPTOR_SKIP_NPM=1 skips the Node/npm check and install"
 
 H=$(new_home t2-update-npm)
 MP=$(min_path update-npm)
-node_stub "$MP" v20.11.0
+node_stub "$MP" v22.11.0
 npm_stub "$MP"
 udd_stub "$MP"
 : >"$H/stub.log"
@@ -403,6 +468,7 @@ HOME="$H" PATH="$MP:$H/.local/bin" STUB_LOG="$H/stub.log" GS_TRANSCRIPTOR_SKIP_N
 	"$H/.local/bin/gs-transcriptor" --update >"$TMP_ROOT/out" 2>"$TMP_ROOT/err" || fail "update with npm failed: $(cat "$TMP_ROOT/err")"
 assert_contains "$(cat "$TMP_ROOT/out")" "actualizado" "update output with npm"
 grep -Eq "npm cwd=$H/\.local/share/gs-transcriptor/\.desktop-npm\.[0-9]+ args=ci --no-audit --no-fund" "$H/stub.log" || fail "--update runs npm ci"
+grep -Eq "npm cwd=$H/\.local/share/gs-transcriptor/\.engine-npm\.[0-9]+ args=install --prefix .*\.engine-npm\.[0-9]+ --no-audit --no-fund @earendil-works/pi-coding-agent@1\.8\.0$" "$H/stub.log" || fail "--update runs the local engine npm install"
 pass "--update runs the npm install again"
 
 # --- R3-004: a failed Electron npm update keeps the previous node_modules ----
@@ -573,5 +639,178 @@ assert_eq "$(cat "$TMP_ROOT/err")" "gs-transcriptor: error: no hay configuració
 assert_file_contains "$H/zenity.log" "--error" "zenity used when notify-send absent"
 assert_file_contains "$H/zenity.log" "no hay configuración guardada" "zenity shows error"
 pass "menu first run without notify-send uses zenity"
+
+
+# --- T5: local Pi engine install, selection and defaults (S7) ---------------
+H=$(new_home t5-engine-npm)
+MP=$(min_path t5-engine-npm)
+node_stub "$MP" v22.11.0
+engine_npm_stub "$MP"
+: >"$H/stub.log"
+HOME="$H" PATH="$MP:$H/.local/bin" STUB_LOG="$H/stub.log" GS_TRANSCRIPTOR_SOURCE="$ROOT" GS_TRANSCRIPTOR_SKIP_NPM=0 \
+	"$SH" "$ROOT/install.sh" >"$TMP_ROOT/out" 2>"$TMP_ROOT/err" || fail "local engine npm install failed: $(cat "$TMP_ROOT/err")"
+[ ! -s "$TMP_ROOT/err" ] || fail "local engine npm install wrote to stderr: $(cat "$TMP_ROOT/err")"
+case "$(cat "$TMP_ROOT/out")" in
+	*"npm noise"*) fail "local engine npm install was not quiet: $(cat "$TMP_ROOT/out")" ;;
+esac
+grep -Eq "npm cwd=$H/\.local/share/gs-transcriptor/\.engine-npm\.[0-9]+ args=install --prefix $H/\.local/share/gs-transcriptor/\.engine-npm\.[0-9]+ --no-audit --no-fund @earendil-works/pi-coding-agent@1\.8\.0$" "$H/stub.log" || fail "local engine npm args/staging: $(cat "$H/stub.log")"
+[ ! -e "$H/.local/share/gs-transcriptor/engine" ] || [ -x "$H/.local/share/gs-transcriptor/engine/node_modules/.bin/pi" ] || fail "local engine npm did not install the pi binary"
+[ -d "$H/.local/share/gs-transcriptor/engine/node_modules/@earendil-works/pi-coding-agent" ] || fail "local engine npm did not install the Pi SDK"
+[ -z "$(find "$H/.local/share/gs-transcriptor" -maxdepth 1 -name '.engine-npm.*' -print 2>/dev/null)" ] || fail "local engine npm left staging dirs"
+assert_mode "$H/.local/share/gs-transcriptor/engine/home" 700 "local engine home"
+pass "without gentle-shell, install runs npm for the local Pi engine@1.8.0 in a staged prefix and creates its 0700 home"
+
+H=$(new_home t5-engine-gentle)
+MP=$(min_path t5-engine-gentle)
+node_stub "$MP" v22.11.0
+npm_stub "$MP"
+gentle_shell_stub "$MP"
+: >"$H/stub.log"
+HOME="$H" PATH="$MP:$H/.local/bin" STUB_LOG="$H/stub.log" GS_TRANSCRIPTOR_SOURCE="$ROOT" GS_TRANSCRIPTOR_SKIP_NPM=0 \
+	"$SH" "$ROOT/install.sh" >/dev/null 2>"$TMP_ROOT/err" || fail "install with gentle-shell failed: $(cat "$TMP_ROOT/err")"
+[ ! -e "$H/.local/share/gs-transcriptor/engine" ] || fail "gentle-shell present still installed the local engine"
+if grep -Eq '\.engine-npm|pi-coding-agent' "$H/stub.log"; then
+	fail "gentle-shell present still ran the engine npm install: $(cat "$H/stub.log")"
+fi
+pass "with gentle-shell on PATH the installer skips the local Pi engine"
+
+H=$(new_home t5-engine-npm-fail)
+MP=$(min_path t5-engine-npm-fail)
+node_stub "$MP" v22.11.0
+engine_npm_stub "$MP"
+: >"$H/stub.log"
+HOME="$H" PATH="$MP:$H/.local/bin" STUB_LOG="$H/stub.log" GS_TRANSCRIPTOR_SOURCE="$ROOT" GS_TRANSCRIPTOR_SKIP_NPM=0 \
+	"$SH" "$ROOT/install.sh" >/dev/null 2>"$TMP_ROOT/err" || fail "first local engine install failed: $(cat "$TMP_ROOT/err")"
+ENGINE_DIR="$H/.local/share/gs-transcriptor/engine"
+printf 'keep-old-engine\n' >"$ENGINE_DIR/node_modules/old-marker"
+set +e
+HOME="$H" PATH="$MP:$H/.local/bin" STUB_LOG="$H/stub.log" GS_TRANSCRIPTOR_SOURCE="$ROOT" GS_TRANSCRIPTOR_SKIP_NPM=0 STUB_ENGINE_NPM_EXIT=1 \
+	"$SH" "$ROOT/install.sh" >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "failed local engine npm install should fail"
+assert_contains "$(cat "$TMP_ROOT/err")" "no pude instalar el motor Pi local con npm; mirá el log en $H/.local/share/gs-transcriptor/logs/engine-npm-install.log" "local engine npm failure message"
+assert_file_contains "$H/.local/share/gs-transcriptor/logs/engine-npm-install.log" "npm noise stderr" "local engine npm log"
+assert_eq "$(cat "$ENGINE_DIR/node_modules/old-marker")" "keep-old-engine" "failed local engine npm update kept previous node_modules"
+[ -z "$(find "$H/.local/share/gs-transcriptor" -maxdepth 1 -name '.engine-npm.*' -print 2>/dev/null)" ] || fail "failed local engine npm left staging dirs"
+pass "a failed local engine npm install logs the output and keeps the previous engine node_modules"
+
+H=$(new_home t5-default-mode)
+MP=$(min_path t5-default-mode)
+gentle_shell_stub "$MP"
+docker_stub "$MP"
+run_install "$H" >/dev/null
+: >"$H/stub.log"
+HOME="$H" PATH="$MP:$H/.local/bin" STUB_LOG="$H/stub.log" STUB_DOCKER_INFO=ok \
+	"$H/.local/bin/gs-transcriptor" --reconfigure --gpu off --port 4511 </dev/null >/dev/null 2>"$TMP_ROOT/err" || fail "default mode (gentle-shell) reconfigure failed: $(cat "$TMP_ROOT/err")"
+assert_file_contains "$H/.config/gs-transcriptor/install.env" "MODE=daemon" "gentle-shell defaults to daemon even with Docker running"
+assert_file_contains "$H/.config/gs-transcriptor/install.env" "ENGINE='gentle-shell --'" "gentle-shell default engine"
+if grep -F 'docker info' "$H/stub.log" >/dev/null 2>&1; then fail "gentle-shell default still checked docker info"; fi
+pass "default mode is daemon with gentle-shell on PATH"
+
+H=$(new_home t5-default-docker)
+MP=$(min_path t5-default-docker)
+docker_stub "$MP"
+run_install "$H" >/dev/null
+: >"$H/stub.log"
+HOME="$H" PATH="$MP:$H/.local/bin" STUB_LOG="$H/stub.log" STUB_DOCKER_INFO=ok \
+	"$H/.local/bin/gs-transcriptor" --reconfigure --gpu off --port 4512 </dev/null >/dev/null 2>"$TMP_ROOT/err" || fail "default mode (docker) reconfigure failed: $(cat "$TMP_ROOT/err")"
+assert_file_contains "$H/.config/gs-transcriptor/install.env" "MODE=docker" "docker running without gentle-shell defaults to docker"
+assert_file_contains "$H/stub.log" "docker info" "default mode checks docker info"
+pass "default mode is docker when gentle-shell is absent and docker info succeeds"
+
+H=$(new_home t5-default-daemon)
+MP=$(min_path t5-default-daemon)
+docker_stub "$MP"
+run_install "$H" >/dev/null
+: >"$H/stub.log"
+HOME="$H" PATH="$MP:$H/.local/bin" STUB_LOG="$H/stub.log" STUB_DOCKER_INFO=fail \
+	"$H/.local/bin/gs-transcriptor" --reconfigure --gpu off --port 4513 </dev/null >/dev/null 2>"$TMP_ROOT/err" || fail "default mode (daemon fallback) reconfigure failed: $(cat "$TMP_ROOT/err")"
+assert_file_contains "$H/.config/gs-transcriptor/install.env" "MODE=daemon" "docker info failure defaults to daemon"
+pass "default mode is daemon when neither gentle-shell nor Docker is available"
+
+H=$(new_home t5-mode-override)
+MP=$(min_path t5-mode-override)
+gentle_shell_stub "$MP"
+docker_stub "$MP"
+run_install "$H" >/dev/null
+HOME="$H" PATH="$MP:$H/.local/bin" STUB_DOCKER_INFO=ok \
+	"$H/.local/bin/gs-transcriptor" --reconfigure --mode docker --gpu off --port 4514 </dev/null >/dev/null 2>"$TMP_ROOT/err" || fail "--mode docker override failed: $(cat "$TMP_ROOT/err")"
+assert_file_contains "$H/.config/gs-transcriptor/install.env" "MODE=docker" "--mode docker overrides gentle-shell default"
+H=$(new_home t5-mode-override2)
+MP=$(min_path t5-mode-override2)
+docker_stub "$MP"
+run_install "$H" >/dev/null
+HOME="$H" PATH="$MP:$H/.local/bin" STUB_DOCKER_INFO=ok \
+	"$H/.local/bin/gs-transcriptor" --reconfigure --mode daemon --gpu off --port 4515 </dev/null >/dev/null 2>"$TMP_ROOT/err" || fail "--mode daemon override failed: $(cat "$TMP_ROOT/err")"
+assert_file_contains "$H/.config/gs-transcriptor/install.env" "MODE=daemon" "--mode daemon overrides docker default"
+pass "--mode flag overrides the calculated default in both directions"
+
+if command -v script >/dev/null 2>&1 && script -qec true /dev/null >/dev/null 2>&1; then
+	H=$(new_home t5-wizard-gentle)
+	run_install "$H" >/dev/null
+	MP=$(min_path t5-wizard-gentle)
+	gentle_shell_stub "$MP"
+	docker_stub "$MP"
+	out=$(printf '\n\n\n\n\n\n\n\n' | \
+		script -qec "env HOME='$H' PATH='$MP:$H/.local/bin' STUB_LOG='$H/stub.log' STUB_DOCKER_INFO=ok '$H/.local/bin/gs-transcriptor' --reconfigure" /dev/null 2>&1 | tr -d '\r') || fail "wizard with gentle-shell failed: $out"
+	assert_contains "$out" "gs-transcriptor: modo por defecto: daemon (gentle-shell está en PATH)" "wizard explains gentle-shell daemon default"
+	assert_file_contains "$H/.config/gs-transcriptor/install.env" "MODE=daemon" "wizard gentle-shell saved daemon"
+	H=$(new_home t5-wizard-docker)
+	run_install "$H" >/dev/null
+	MP=$(min_path t5-wizard-docker)
+	docker_stub "$MP"
+	out=$(printf '\n\n\n\n\n\n\n\n' | \
+		script -qec "env HOME='$H' PATH='$MP:$H/.local/bin' STUB_LOG='$H/stub.log' STUB_DOCKER_INFO=ok '$H/.local/bin/gs-transcriptor' --reconfigure" /dev/null 2>&1 | tr -d '\r') || fail "wizard with docker failed: $out"
+	assert_contains "$out" "gs-transcriptor: modo por defecto: docker (Docker está corriendo y gentle-shell no está en PATH)" "wizard explains docker default"
+	assert_file_contains "$H/.config/gs-transcriptor/install.env" "MODE=docker" "wizard docker saved docker"
+	H=$(new_home t5-wizard-fallback)
+	run_install "$H" >/dev/null
+	MP=$(min_path t5-wizard-fallback)
+	docker_stub "$MP"
+	out=$(printf '\n\n\n\n\n\n\n\n' | \
+		script -qec "env HOME='$H' PATH='$MP:$H/.local/bin' STUB_LOG='$H/stub.log' STUB_DOCKER_INFO=fail '$H/.local/bin/gs-transcriptor' --reconfigure" /dev/null 2>&1 | tr -d '\r') || fail "wizard fallback failed: $out"
+	assert_contains "$out" "gs-transcriptor: modo por defecto: daemon (no hay gentle-shell ni Docker corriendo)" "wizard explains daemon fallback"
+	assert_file_contains "$H/.config/gs-transcriptor/install.env" "MODE=daemon" "wizard fallback saved daemon"
+	pass "the wizard prints one line explaining the default mode in all three cases"
+fi
+
+H=$(new_home t5-uninstall-engine)
+run_install "$H" >/dev/null
+run_gs "$H" --reconfigure --mode daemon --gpu off --port 4516 --engine pi --whisper-model base </dev/null >/dev/null 2>&1
+ENGINE_DIR="$H/.local/share/gs-transcriptor/engine"
+mkdir -p "$ENGINE_DIR/node_modules/.bin" "$ENGINE_DIR/home"
+printf '#!/bin/sh\nexit 0\n' >"$ENGINE_DIR/node_modules/.bin/pi"
+chmod +x "$ENGINE_DIR/node_modules/.bin/pi"
+SECRET="engine-home-secret-123"
+printf '{"token":"%s"}\n' "$SECRET" >"$ENGINE_DIR/home/auth.json"
+chmod 600 "$ENGINE_DIR/home/auth.json"
+if ! out=$(run_gs "$H" --uninstall </dev/null 2>&1); then
+	fail "--uninstall with local engine exited non-zero: $out"
+fi
+[ ! -e "$ENGINE_DIR/node_modules" ] || fail "--uninstall left the installed local engine"
+[ -f "$ENGINE_DIR/home/auth.json" ] || fail "--uninstall removed the local engine accounts home without --purge"
+assert_contains "$out" "se conservan las cuentas en $ENGINE_DIR/home" "uninstall says engine accounts were kept"
+assert_contains "$out" "usá --purge para borrarlas" "uninstall mentions --purge for engine accounts"
+assert_not_contains "$out" "$SECRET" "uninstall output"
+pass "--uninstall removes the local engine but keeps its accounts home until --purge"
+
+H=$(new_home t5-uninstall-engine-purge)
+run_install "$H" >/dev/null
+ENGINE_DIR="$H/.local/share/gs-transcriptor/engine"
+mkdir -p "$ENGINE_DIR/node_modules/.bin" "$ENGINE_DIR/home"
+printf '#!/bin/sh\nexit 0\n' >"$ENGINE_DIR/node_modules/.bin/pi"
+chmod +x "$ENGINE_DIR/node_modules/.bin/pi"
+SECRET="engine-purge-secret-456"
+printf '{"token":"%s"}\n' "$SECRET" >"$ENGINE_DIR/home/auth.json"
+chmod 600 "$ENGINE_DIR/home/auth.json"
+if ! out=$(run_gs "$H" --uninstall --purge </dev/null 2>&1); then
+	fail "--uninstall --purge with local engine exited non-zero: $out"
+fi
+[ ! -e "$ENGINE_DIR" ] || fail "--uninstall --purge left the local engine or its home"
+assert_contains "$out" "eliminado $ENGINE_DIR" "purge reports local engine removal"
+assert_contains "$out" "las cuentas del motor" "purge says the engine accounts were there"
+assert_not_contains "$out" "$SECRET" "purge output"
+pass "--uninstall --purge removes the local engine and its accounts home"
 
 printf 'all tests passed\n'

@@ -13,7 +13,7 @@
 #   GS_TRANSCRIPTOR_REF      branch, tag or ref to download (default main)
 #   GS_TRANSCRIPTOR_HOME     install root (default ~/.local/share/gs-transcriptor)
 #   GS_TRANSCRIPTOR_BIN_DIR  where to put the gs-transcriptor link (default ~/.local/bin)
-#   GS_TRANSCRIPTOR_SKIP_NPM skip Node/npm and Electron install (tests)
+#   GS_TRANSCRIPTOR_SKIP_NPM skip Node/npm, Electron and local Pi engine install (tests)
 set -eu
 
 REPO_URL="${GS_TRANSCRIPTOR_REPO:-https://github.com/AncientGear/gs-dot-transcriptor}"
@@ -99,8 +99,13 @@ ln -sf "$APP_DIR/bin/gs-transcriptor" "$BIN_DIR/gs-transcriptor" || err "no pude
 # shellcheck disable=SC1090
 . "$APP_DIR/lib/gs-transcriptor/electron.sh"
 # shellcheck disable=SC1090
+. "$APP_DIR/lib/gs-transcriptor/engine.sh"
+# shellcheck disable=SC1090
 . "$APP_DIR/lib/gs-transcriptor/menu.sh"
 if ! desktop_install_electron; then
+	exit 1
+fi
+if ! engine_install_local; then
 	exit 1
 fi
 if ! menu_install; then

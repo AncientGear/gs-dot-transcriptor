@@ -25,7 +25,7 @@ done
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd)
 ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 
-for gs_lib in common daemon docker electron menu; do
+for gs_lib in common engine daemon docker electron menu; do
 	if [ ! -r "$ROOT/lib/gs-transcriptor/$gs_lib.sh" ]; then
 		printf 'gs-transcriptor: error: falta %s\n' "$ROOT/lib/gs-transcriptor/$gs_lib.sh" >&2
 		exit 1
@@ -45,7 +45,7 @@ Cerrar la app detiene todo.
 
 Opciones:
   --reconfigure [opciones]   vuelve a configurar (asistente o flags)
-  --uninstall [--purge]      desinstala (--purge borra también la configuración y la clave)
+  --uninstall [--purge]      desinstala (--purge borra también la configuración, la clave y las cuentas del motor local)
   --update                   actualiza la instalación y pide volver a abrir la app
   --help, -h                 muestra esta ayuda
   --version, -V              muestra la versión
@@ -56,7 +56,7 @@ Opciones de --reconfigure (si no hay flags y hay terminal, abre el asistente):
   --port <n>                     (por defecto 4318)
   --source-lang auto|en|es
   --target-lang en|es
-  --engine <TRANSLATOR_CMD>      (solo modo daemon; por defecto gentle-shell, pi o none)
+  --engine <TRANSLATOR_CMD>      (solo modo daemon; por defecto gentle-shell, pi local o none)
   --whisper-model tiny|base|small|medium
 USAGE
 }
@@ -204,11 +204,13 @@ cmd_configure() {
 	done
 
 	if [ "$gs_any_flag" -eq 0 ] && [ -t 0 ]; then
-		ask_value "Modo (daemon/docker)" "daemon"
+		gs_default_mode=$(gs_transcriptor_default_mode)
+		printf 'gs-transcriptor: %s\n' "$(gs_transcriptor_default_mode_note "$gs_default_mode")" >&2
+		ask_value "Modo (daemon/docker)" "$gs_default_mode"
 		gs_mode=$gs_ask_reply
 		while ! is_mode "$gs_mode"; do
 			printf "gs-transcriptor: error: modo inválido '%s' (usá daemon o docker)\n" "$gs_mode" >&2
-			ask_value "Modo (daemon/docker)" "daemon"
+			ask_value "Modo (daemon/docker)" "$gs_default_mode"
 			gs_mode=$gs_ask_reply
 		done
 
@@ -268,7 +270,7 @@ cmd_configure() {
 			gs_whisper=$gs_ask_reply
 		done
 	else
-		[ "$gs_mode_set" -eq 1 ] || gs_mode=daemon
+		[ "$gs_mode_set" -eq 1 ] || gs_mode=$(gs_transcriptor_default_mode)
 		[ "$gs_gpu_set" -eq 1 ] || gs_gpu=auto
 		[ "$gs_port_set" -eq 1 ] || gs_port=4318
 		[ "$gs_src_set" -eq 1 ] || gs_src=auto
@@ -457,6 +459,9 @@ cmd_update() {
 		if ! desktop_install_electron; then
 			exit 1
 		fi
+		if ! engine_install_local; then
+			exit 1
+		fi
 		if ! menu_install; then
 			exit 1
 		fi
@@ -525,6 +530,9 @@ cmd_uninstall() {
 		exit 1
 	fi
 	if ! menu_remove; then
+		exit 1
+	fi
+	if ! engine_remove "$gs_purge"; then
 		exit 1
 	fi
 

@@ -105,7 +105,7 @@ run_gs() {
 	home=$1
 	shift
 	HOME="$home" \
-	PATH="$STUB_BIN:$PATH" \
+	PATH="$STUB_BIN:${STUB_PATH_BASE:-$PATH}" \
 	STUB_LOG="$home/stub.log" \
 	STUB_ELECTRON_LOG="$home/electron.log" \
 	STUB_ELECTRON_EXIT="${TEST_ELECTRON_EXIT:-0}" \
@@ -518,5 +518,84 @@ kill "$STRAY_PID" 2>/dev/null || true
 STRAY_PID=""
 [ ! -e "$H/.local/share/gs-transcriptor" ] || fail "uninstall --purge left files with stale pid"
 pass "stale pid file never targets an unrelated process during uninstall"
+
+
+# --- T5: local Pi engine path and private daemon env (S7) ------------------
+reset_scenario
+H=$(new_home t5-local-pi)
+run_install "$H" >/dev/null
+ENGINE_DIR="$H/.local/share/gs-transcriptor/engine"
+mkdir -p "$ENGINE_DIR/node_modules/.bin" "$ENGINE_DIR/node_modules/@earendil-works/pi-coding-agent"
+printf '#!/bin/sh\nexit 0\n' >"$ENGINE_DIR/node_modules/.bin/pi"
+chmod +x "$ENGINE_DIR/node_modules/.bin/pi"
+# No gentle-shell on this PATH: the wizard/default engine is the local pi binary.
+if ! out=$(STUB_PATH_BASE="/usr/bin:/bin" run_gs "$H" --reconfigure --mode daemon --gpu off --port 4521 --whisper-model base </dev/null 2>"$TMP_ROOT/err"); then
+	fail "local pi reconfigure failed: $out $(cat "$TMP_ROOT/err")"
+fi
+assert_file_contains "$H/.config/gs-transcriptor/install.env" "ENGINE=$ENGINE_DIR/node_modules/.bin/pi" "default ENGINE is the local pi path"
+install_electron_stub "$H"
+if ! out=$(STUB_PATH_BASE="/usr/bin:/bin" run_gs "$H" </dev/null 2>"$TMP_ROOT/err"); then
+	fail "local pi launch failed: $out $(cat "$TMP_ROOT/err")"
+fi
+ENVFILE="$H/.config/gs-transcriptor/daemon.env"
+expected_env=$(cat <<EOC
+GS_DOT_HOST=127.0.0.1
+GS_DOT_PORT=4521
+WHISPER_MODEL=base
+WHISPER_DEVICE=cpu
+TRANSLATOR_CMD=$ENGINE_DIR/node_modules/.bin/pi
+GS_DOT_ENGINE_HOME=$ENGINE_DIR/home
+GS_DOT_PI_SDK=$ENGINE_DIR/node_modules/@earendil-works/pi-coding-agent
+GS_DOT_CONFIG_DIR=$H/.config/gs-dot
+EOC
+)
+assert_eq "$(cat "$ENVFILE")" "$expected_env" "daemon.env for local pi"
+assert_mode "$ENGINE_DIR/home" 700 "local engine home"
+ELOG="$H/electron.log"
+assert_line "$ELOG" "TRANSLATOR_CMD=$ENGINE_DIR/node_modules/.bin/pi" "Electron local TRANSLATOR_CMD"
+assert_line "$ELOG" "GS_DOT_ENGINE_HOME=$ENGINE_DIR/home" "Electron GS_DOT_ENGINE_HOME"
+assert_line "$ELOG" "GS_DOT_PI_SDK=$ENGINE_DIR/node_modules/@earendil-works/pi-coding-agent" "Electron GS_DOT_PI_SDK"
+assert_no_line_prefix "$ELOG" "TRANSLATOR=" "local pi must not set TRANSLATOR"
+pass "local pi default engine sets private 0700 engine home and SDK env for Cuentas"
+
+# --- T5: gentle-shell keeps today's host env even if local pi exists --------
+reset_scenario
+H=$(new_home t5-gentle-shell)
+run_install "$H" >/dev/null
+ENGINE_DIR="$H/.local/share/gs-transcriptor/engine"
+mkdir -p "$ENGINE_DIR/node_modules/.bin"
+printf '#!/bin/sh\nexit 0\n' >"$ENGINE_DIR/node_modules/.bin/pi"
+chmod +x "$ENGINE_DIR/node_modules/.bin/pi"
+GENTLE_BIN="$TMP_ROOT/gentle-t5-bin"
+mkdir -p "$GENTLE_BIN"
+cat >"$GENTLE_BIN/gentle-shell" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+chmod +x "$GENTLE_BIN/gentle-shell"
+if ! out=$(STUB_PATH_BASE="$GENTLE_BIN:/usr/bin:/bin" run_gs "$H" --reconfigure --mode daemon --gpu off --port 4522 --whisper-model base </dev/null 2>"$TMP_ROOT/err"); then
+	fail "gentle-shell reconfigure failed: $out $(cat "$TMP_ROOT/err")"
+fi
+assert_file_contains "$H/.config/gs-transcriptor/install.env" "ENGINE='gentle-shell --'" "gentle-shell wins over local pi"
+install_electron_stub "$H"
+if ! out=$(STUB_PATH_BASE="$GENTLE_BIN:/usr/bin:/bin" run_gs "$H" </dev/null 2>"$TMP_ROOT/err"); then
+	fail "gentle-shell launch failed: $out $(cat "$TMP_ROOT/err")"
+fi
+ENVFILE="$H/.config/gs-transcriptor/daemon.env"
+expected_env=$(cat <<EOC
+GS_DOT_HOST=127.0.0.1
+GS_DOT_PORT=4522
+WHISPER_MODEL=base
+WHISPER_DEVICE=cpu
+TRANSLATOR_CMD='gentle-shell --'
+GS_DOT_CONFIG_DIR=$H/.config/gs-dot
+EOC
+)
+assert_eq "$(cat "$ENVFILE")" "$expected_env" "daemon.env with gentle-shell unchanged"
+[ ! -e "$ENGINE_DIR/home" ] || fail "gentle-shell mode created a private engine home"
+ELOG="$H/electron.log"
+assert_no_line_prefix "$ELOG" "GS_DOT_ENGINE_HOME=" "gentle-shell must use the user's own engine home"
+assert_no_line_prefix "$ELOG" "GS_DOT_PI_SDK=" "gentle-shell must not set GS_DOT_PI_SDK"
+pass "gentle-shell keeps the host engine home and today's daemon env"
 
 printf 'all tests passed\n'
