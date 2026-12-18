@@ -33,7 +33,7 @@ odd/tasks/installable.md (v0.2.0, main @ cabf92d).
 | ID | Specs | Route | Commit |
 | :-- | :-- | :-- | :-- |
 | T1 | S2, S6 | writer: bare-command flow (config detection, wizard, --reconfigure/--uninstall/--update), backend tied to the app's lifetime (daemon spawned by Electron with the venv; Docker up before / down after), tests | c66a1a4 |
-| T2 | S4, S5 | writer after T1: Electron via npm at install, menu entry + icon (Linux .desktop, macOS ~/Applications), uninstall cleanup, tests | — |
+| T2 | S4, S5 | writer after T1: Electron via npm at install, menu entry + icon (Linux .desktop, macOS ~/Applications), uninstall cleanup, tests | 631388b |
 | T3 | S3 | writer parallel with T1: macOS system-audio capture in the desktop app (research first) | f8b9e9e, 720cd38, 8c5ca33 |
 | T4 | S1–S6 | inline: README, end-to-end on this Linux machine, release | — |
 
@@ -72,3 +72,23 @@ odd/tasks/installable.md (v0.2.0, main @ cabf92d).
   failure, SIGINT, SIGTERM (volumes kept). systemd/launchd generation removed; --uninstall still cleans a v0.2.0
   unit/plist. Suites 12/17/16/10 ok, RED first. Open: a second CLI launch in Docker mode stops the shared container
   when its Electron exits early (single-instance); desktop settings.json `daemonUrl` overrides spawn mode.
+
+- **L7** (T2, pending parent commit): Electron delivery via npm (S4) — `install.sh` copies the repo (still excluding
+  `desktop/node_modules`) and links the CLI first, then checks Node >= 18 and npm with Spanish errors (CLI stays
+  installed so the user can retry), runs `npm ci --no-audit --no-fund` in `app/desktop` (or `npm install` without a
+  lockfile) with output to `$GS_TRANSCRIPTOR_HOME/logs/npm-install.log` and the log path on failure;
+  `GS_TRANSCRIPTOR_SKIP_NPM=1` skips the check/install for tests; `--update` also runs it. Menu entry (S5): Linux
+  `${XDG_DATA_HOME:-$HOME/.local/share}/applications/gs-transcriptor.desktop` (`Name=GS Transcriptor`,
+  `Exec=env GS_TRANSCRIPTOR_LAUNCHER=menu <bin link>`, `Icon=desktop/assets/gs-transcriptor.png` 256x256 pink dot,
+  `Terminal=false`, `Categories=AudioVideo;Utility;`), `update-desktop-database` when present (failure ignored);
+  macOS `~/Applications/GS Transcriptor.app` (`Contents/Info.plist` + executable `Contents/MacOS/gs-transcriptor`
+  running the bin link with `GS_TRANSCRIPTOR_LAUNCHER=menu`); `--uninstall` removes only files carrying the
+  `# gs-transcriptor-managed` marker and warns about foreign ones. First-run-from-menu decision: with the
+  `GS_TRANSCRIPTOR_LAUNCHER=menu` marker and no config and no TTY, the CLI opens a terminal running the bare command
+  (Linux first available of `x-terminal-emulator -e`, `gnome-terminal --`, `konsole -e`, `xfce4-terminal -x`,
+  `xterm -e`; macOS `osascript`/`open -a Terminal`); if none exists it prints the existing Spanish error and also
+  shows it via `notify-send`/`zenity` (or `osascript` alert) when present. Scripts without the marker keep the
+  non-TTY error. Docker second-launch fix: `docker_start` checks `docker compose ps --status running --services`
+  before `up`, and only stops on exit when this invocation actually started the stack, so a second launch while the
+  app is open exits via Electron's single-instance lock without stopping the running container. Suites with dash:
+  28/17/17/10 ok (run/daemon/docker/installable-regression).
