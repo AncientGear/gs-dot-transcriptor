@@ -245,7 +245,7 @@ pass "daemon.env has exact keys and 0600"
 assert_file_contains "$UNIT" "[Unit]" "systemd unit"
 assert_file_contains "$UNIT" "WorkingDirectory=$H/.local/share/gs-dot/app/backend" "systemd unit"
 assert_file_contains "$UNIT" "EnvironmentFile=$ENVFILE" "systemd unit"
-assert_file_contains "$UNIT" "ExecStart=$H/.local/share/gs-dot/venv/bin/python -m app.main" "systemd unit"
+assert_file_contains "$UNIT" "ExecStart=\"$H/.local/share/gs-dot/venv/bin/python\" -m app.main" "systemd unit"
 assert_file_contains "$UNIT" "Restart=on-failure" "systemd unit"
 assert_file_contains "$UNIT" "WantedBy=default.target" "systemd unit"
 [ -x "$H/.local/share/gs-dot/venv/bin/python" ] || fail "start did not create the venv"
@@ -500,5 +500,30 @@ fi
 [ ! -e "$H/.config/gs-dot" ] || fail "uninstall --purge left the config dir"
 assert_contains "$out" "desinstalado" "uninstall output"
 pass "uninstall --purge still works in daemon mode without a running service"
+
+# uninstall --purge after a started daemon removes venv/logs/run too (T2 verification blocker 1)
+reset_scenario; TEST_SYSTEMCTL=fail
+H=$(new_home uninstall-started)
+run_install "$H" >/dev/null
+setup_daemon "$H" --gpu off --port 4479 --engine pi --whisper-model base
+run_gs "$H" start >/dev/null 2>&1 || fail "start before uninstall"
+out=$(run_gs "$H" uninstall --purge 2>&1) || fail "uninstall --purge after start: $out"
+[ ! -e "$H/.local/share/gs-dot" ] || fail "uninstall --purge left daemon artifacts: $(find "$H/.local/share/gs-dot" -maxdepth 2)"
+[ ! -e "$H/.config/gs-dot" ] || fail "uninstall --purge left config"
+pass "uninstall --purge removes venv, logs and run after a started daemon"
+
+# the systemd unit survives a HOME with spaces (T2 verification blocker 2)
+reset_scenario
+H="$TMP_ROOT/home with spaces"; mkdir -p "$H"
+run_install "$H" >/dev/null
+setup_daemon "$H" --gpu off --port 4480 --engine pi --whisper-model base
+run_gs "$H" start >/dev/null 2>&1 || fail "start with space in HOME"
+UNIT="$H/.config/systemd/user/gs-dot.service"
+assert_file_contains "$UNIT" "ExecStart=\"$H/.local/share/gs-dot/venv/bin/python\" -m app.main" "quoted ExecStart"
+if command -v systemd-analyze >/dev/null 2>&1; then
+	if systemd-analyze --user verify "$UNIT" 2>&1 | grep -q "is not executable"; then fail "systemd splits the ExecStart path"; fi
+fi
+run_gs "$H" stop >/dev/null 2>&1 || true
+pass "systemd unit quotes paths with spaces"
 
 printf 'all tests passed\n'

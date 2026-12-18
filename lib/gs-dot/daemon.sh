@@ -192,9 +192,9 @@ daemon_write_unit() {
 		printf 'After=network.target\n\n'
 		printf '[Service]\n'
 		printf 'Type=simple\n'
-		printf 'WorkingDirectory=%s\n' "$GS_DOT_APP_DIR/backend"
-		printf 'EnvironmentFile=%s\n' "$DAEMON_ENV_FILE"
-		printf 'ExecStart=%s -m app.main\n' "$DAEMON_VENV/bin/python"
+		printf 'WorkingDirectory=%s\n' "$(daemon_systemd_path "$GS_DOT_APP_DIR/backend")"
+		printf 'EnvironmentFile=%s\n' "$(daemon_systemd_path "$DAEMON_ENV_FILE")"
+		printf 'ExecStart="%s" -m app.main\n' "$(daemon_systemd_quoted "$DAEMON_VENV/bin/python")"
 		printf 'Restart=on-failure\n'
 		printf 'RestartSec=5\n\n'
 		printf '[Install]\n'
@@ -505,6 +505,15 @@ daemon_logs() {
 	exec tail -n 100 -f "$DAEMON_LOG_FILE"
 }
 
+# systemd unit values: `%` starts a specifier everywhere; inside a double-quoted
+# ExecStart word `\` and `"` must be escaped too (a path with spaces stays one word).
+daemon_systemd_path() {
+	printf '%s' "$1" | sed 's/%/%%/g'
+}
+daemon_systemd_quoted() {
+	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/%/%%/g'
+}
+
 # Called by bin/gs-dot uninstall (once the CLI dispatches it) to stop the daemon and
 # remove only the service unit/plist it installed.
 daemon_remove() {
@@ -533,5 +542,7 @@ daemon_remove() {
 			rm -f "$DAEMON_PID_FILE" 2>/dev/null || true
 			;;
 	esac
+	# Everything the daemon mode created under GS_DOT_HOME (app/ is the CLI's).
+	rm -rf "$DAEMON_VENV" "$DAEMON_RUN_DIR" "$DAEMON_LOG_DIR"
 	return 0
 }
