@@ -170,3 +170,7 @@ the browser. Builds on main @ 89095fd.
   daemon-dir token/env assertions in tests (run.sh negative no-link checks 64-66, daemon token/GS_DOT_CONFIG_DIR tests,
   docker bind-target test, installable-regression daemon token). No live daemon, containers, user `~/.config/gs-dot` or
   units touched; no commit made (T5 pending parent commit).
+- **L11** (T5 review): native review of 09a04a7..f10c844 refused twice with lens_context_budget_exceeded (the git mv
+  of bin/ and lib/ counts as whole-file delete + add); no authority created. User decision: "Verificador
+  independiente y publicar (recomendado)" — this candidate is left without native review on purpose; an independent
+  verifier checks the rename before push + v0.2.0.
