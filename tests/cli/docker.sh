@@ -99,6 +99,7 @@ reset_scenario() {
 	TEST_IMAGE=""
 	TEST_ELECTRON_EXIT=0
 	TEST_ELECTRON_SLEEP=""
+	TEST_UP_SLEEP=""
 }
 
 stub_env() {
@@ -110,6 +111,7 @@ stub_env() {
 		"STUB_ELECTRON_LOG=$home/electron.log" \
 		"STUB_ELECTRON_EXIT=${TEST_ELECTRON_EXIT:-0}" \
 		"STUB_ELECTRON_SLEEP=${TEST_ELECTRON_SLEEP:-}" \
+		"STUB_UP_SLEEP=${TEST_UP_SLEEP:-}" \
 		"STUB_OS=${TEST_OS:-Linux}" \
 		"STUB_DOCKER_DAEMON=${TEST_DOCKER_DAEMON:-ok}" \
 		"STUB_COMPOSE=${TEST_COMPOSE:-ok}" \
@@ -128,7 +130,7 @@ run_gs() {
 	shift
 	(
 		eval "$(stub_env "$home")"
-		export HOME PATH STUB_LOG STUB_ELECTRON_LOG STUB_ELECTRON_EXIT STUB_ELECTRON_SLEEP \
+		export HOME PATH STUB_LOG STUB_ELECTRON_LOG STUB_ELECTRON_EXIT STUB_ELECTRON_SLEEP STUB_UP_SLEEP \
 			STUB_OS STUB_DOCKER_DAEMON STUB_COMPOSE STUB_COMPOSE_DOWN STUB_CURL STUB_NVIDIA \
 			STUB_UID STUB_GID STUB_RUNNING GS_TRANSCRIPTOR_HEALTH_TIMEOUT GS_TRANSCRIPTOR_IMAGE
 		exec "$home/.local/bin/gs-transcriptor" "$@"
@@ -213,6 +215,7 @@ if [ "${1:-}" = "compose" ]; then
       exit 0
       ;;
     *" up "*)
+      if [ -n "${STUB_UP_SLEEP:-}" ]; then sleep "$STUB_UP_SLEEP"; fi
       : >"$state"
       exit 0
       ;;
@@ -588,5 +591,36 @@ fi
 grep -F 'electron .' "$H/stub.log" >/dev/null 2>&1 || fail "second launch did not run Electron"
 assert_not_contains "$out" "contenedor detenido" "second launch stop message"
 pass "second docker launch attaches to a pre-running stack and leaves it running on exit"
+
+# --- R4-002: health timeout after up stops the stack this launch started ----
+reset_scenario
+H=$(new_home health-fail)
+run_install "$H" >/dev/null
+run_gs "$H" --reconfigure --mode docker --gpu off --port 4335 --whisper-model base --engine pi </dev/null >/dev/null 2>&1
+install_electron_stub "$H"
+TEST_CURL=fail
+TEST_HEALTH_TIMEOUT=1
+if run_gs "$H" </dev/null 2>"$TMP_ROOT/err"; then fail "docker launch with failing health should fail"; fi
+[ -n "$(line_of 'docker compose .* stop$' "$H/stub.log")" ] || fail "health timeout after up left the docker stack running"
+assert_file_absent "$H/docker.running" "health timeout did not stop the stack"
+pass "a health timeout after docker compose up stops the stack"
+
+# --- R4-001: overlapping launches serialize up and stop only on the last exit -
+reset_scenario
+H=$(new_home overlap)
+run_install "$H" >/dev/null
+run_gs "$H" --reconfigure --mode docker --gpu off --port 4336 --whisper-model base --engine pi </dev/null >/dev/null 2>&1
+install_electron_stub "$H"
+TEST_UP_SLEEP=1 TEST_ELECTRON_SLEEP=1 run_gs "$H" </dev/null >/dev/null 2>&1 &
+A=$!
+sleep 0.2
+TEST_UP_SLEEP=1 TEST_ELECTRON_SLEEP=4 run_gs "$H" </dev/null >/dev/null 2>&1 &
+B=$!
+wait "$A" || fail "first overlapping launch failed"
+grep -E 'docker compose .* stop$' "$H/stub.log" >/dev/null 2>&1 && fail "first launch stopped the stack while another launcher was still running"
+wait "$B" || fail "second overlapping launch failed"
+[ "$(grep -cE 'docker compose .* up -d$' "$H/stub.log" || true)" -eq 1 ] || fail "overlapping launches both ran docker compose up"
+[ ! -f "$H/docker.running" ] || fail "last launcher did not stop the docker stack"
+pass "overlapping launches serialize up and stop only when the last launcher exits"
 
 printf 'all tests passed\n'

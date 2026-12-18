@@ -486,6 +486,23 @@ assert_file_contains "$H/stub.log" "launchctl bootout gui/$(id -u)/com.ancientge
 assert_not_contains "$out" "plist-secret" "macOS uninstall output"
 pass "macOS uninstall --purge removes a leftover v0.2.0 launchd plist"
 
+# --- R3-002: --uninstall refuses while this install's app is running ---------
+reset_scenario
+H=$(new_home uninstall-running)
+run_install "$H" >/dev/null
+ln -s "$(command -v sleep)" "$H/.local/share/gs-transcriptor/app/desktop/electron"
+"$H/.local/share/gs-transcriptor/app/desktop/electron" 30 &
+STRAY_PID=$!
+if run_gs "$H" --uninstall >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"; then
+	fail "uninstall while the app runs should fail"
+fi
+assert_contains "$(cat "$TMP_ROOT/err")" "cerrá la app" "uninstall running-app message"
+[ -d "$H/.local/share/gs-transcriptor/app" ] || fail "uninstall removed files while the app ran"
+kill "$STRAY_PID" 2>/dev/null || true
+wait "$STRAY_PID" 2>/dev/null || true
+STRAY_PID=""
+pass "--uninstall refuses while the installed app still runs and removes nothing"
+
 # --- stale nohup pid file never targets an unrelated process ----------------
 reset_scenario
 H=$(new_home stale-pid)

@@ -361,9 +361,14 @@ launch_daemon() {
 gs_docker_stop_backend() {
 	[ "${gs_docker_stopped:-1}" -eq 0 ] || return 0
 	gs_docker_stopped=1
-	if [ "${GS_DOCKER_STARTED:-0}" -ne 1 ]; then
+	docker_launcher_unregister
+	if docker_other_launchers; then
 		return 0
 	fi
+	if [ "${GS_DOCKER_STARTED:-0}" -ne 1 ] && [ ! -f "$GS_TRANSCRIPTOR_HOME/run/docker.owner" ]; then
+		return 0
+	fi
+	rm -f "$GS_TRANSCRIPTOR_HOME/run/docker.owner" 2>/dev/null || true
 	docker_stop_attached
 }
 
@@ -376,12 +381,17 @@ gs_docker_interrupt() {
 	exit "$gs_interrupt_code"
 }
 
+gs_docker_cleanup() { gs_docker_stop_backend >/dev/null 2>&1 || true; docker_lock_release; }
+
 launch_docker() {
-	docker_start || exit 1
+	docker_launcher_register
 	gs_docker_stopped=0
 	gs_electron_pid=""
 	trap 'gs_docker_interrupt 130' INT
 	trap 'gs_docker_interrupt 143' TERM
+	trap 'gs_docker_interrupt 129' HUP
+	trap 'gs_docker_cleanup' EXIT
+	docker_start || exit 1
 	(
 		cd "$GS_TRANSCRIPTOR_APP_DIR/desktop" || exit 1
 		GS_DOT_URL="http://127.0.0.1:${PORT:-4318}" \
@@ -477,6 +487,13 @@ gs_update_download() {
 	printf '%s\n' "$gs_installer" | sh
 }
 
+uninstall_app_running() {
+	case "$(ps -axo args= 2>/dev/null || true)" in
+		*"$GS_TRANSCRIPTOR_APP_DIR/desktop"*|*"$DAEMON_VENV/bin/python"*) return 0 ;;
+	esac
+	return 1
+}
+
 cmd_uninstall() {
 	gs_purge=0
 	while [ $# -gt 0 ]; do
@@ -487,6 +504,10 @@ cmd_uninstall() {
 				err_unexpected "$1" ;;
 		esac
 	done
+	if uninstall_app_running; then
+		printf 'gs-transcriptor: error: la app sigue abierta; cerrá la app y volvé a intentar\n' >&2
+		exit 1
+	fi
 
 	gs_remove_failed=0
 	gs_uninstall_mode=""

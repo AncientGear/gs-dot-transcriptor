@@ -88,6 +88,8 @@ npm_stub() {
 	cat >"$1/npm" <<'EOF'
 #!/bin/sh
 printf 'npm cwd=%s args=%s\n' "$(pwd)" "$*" >>"${STUB_LOG:-/dev/null}"
+rm -rf node_modules
+mkdir -p node_modules
 printf 'npm noise stdout\n'
 printf 'npm noise stderr\n' >&2
 exit "${STUB_NPM_EXIT:-0}"
@@ -358,8 +360,8 @@ HOME="$H" PATH="$MP:$H/.local/bin" STUB_LOG="$H/stub.log" GS_TRANSCRIPTOR_SOURCE
 case "$(cat "$TMP_ROOT/out")" in
 	*"npm noise"*) fail "npm install was not quiet: $(cat "$TMP_ROOT/out")" ;;
 esac
-assert_file_contains "$H/stub.log" "npm cwd=$H/.local/share/gs-transcriptor/app/desktop args=ci --no-audit --no-fund" "npm ci args and cwd"
-[ ! -e "$H/.local/share/gs-transcriptor/app/desktop/node_modules" ] || fail "repo desktop/node_modules was copied into the install"
+grep -Eq "npm cwd=$H/\.local/share/gs-transcriptor/\.desktop-npm\.[0-9]+ args=ci --no-audit --no-fund" "$H/stub.log" || fail "npm ci args and staging cwd"
+[ ! -e "$H/.local/share/gs-transcriptor/app/desktop/node_modules/electron" ] || fail "repo desktop/node_modules was copied into the install"
 pass "npm ci runs in the installed desktop dir with --no-audit --no-fund and quiet output"
 
 SRC="$TMP_ROOT/src-nolock"
@@ -376,7 +378,7 @@ udd_stub "$MP"
 : >"$H/stub.log"
 HOME="$H" PATH="$MP:$H/.local/bin" STUB_LOG="$H/stub.log" GS_TRANSCRIPTOR_SOURCE="$SRC" GS_TRANSCRIPTOR_SKIP_NPM=0 \
 	"$SH" "$ROOT/install.sh" >"$TMP_ROOT/out" 2>"$TMP_ROOT/err" || fail "npm install without lockfile failed: $(cat "$TMP_ROOT/err")"
-assert_file_contains "$H/stub.log" "npm cwd=$H/.local/share/gs-transcriptor/app/desktop args=install --no-audit --no-fund" "npm install without lockfile"
+grep -Eq "npm cwd=$H/\.local/share/gs-transcriptor/\.desktop-npm\.[0-9]+ args=install --no-audit --no-fund" "$H/stub.log" || fail "npm install without lockfile"
 pass "installer uses npm install when there is no package-lock.json"
 
 H=$(new_home t2-skip-npm)
@@ -400,8 +402,20 @@ HOME="$H" PATH="$MP:$H/.local/bin" STUB_LOG="$H/stub.log" GS_TRANSCRIPTOR_SOURCE
 HOME="$H" PATH="$MP:$H/.local/bin" STUB_LOG="$H/stub.log" GS_TRANSCRIPTOR_SKIP_NPM=0 \
 	"$H/.local/bin/gs-transcriptor" --update >"$TMP_ROOT/out" 2>"$TMP_ROOT/err" || fail "update with npm failed: $(cat "$TMP_ROOT/err")"
 assert_contains "$(cat "$TMP_ROOT/out")" "actualizado" "update output with npm"
-assert_file_contains "$H/stub.log" "npm cwd=$H/.local/share/gs-transcriptor/app/desktop args=ci --no-audit --no-fund" "--update runs npm ci"
+grep -Eq "npm cwd=$H/\.local/share/gs-transcriptor/\.desktop-npm\.[0-9]+ args=ci --no-audit --no-fund" "$H/stub.log" || fail "--update runs npm ci"
 pass "--update runs the npm install again"
+
+# --- R3-004: a failed Electron npm update keeps the previous node_modules ----
+OLD="$H/.local/share/gs-transcriptor/app/desktop/node_modules/.bin"
+mkdir -p "$OLD"; printf 'old-electron\n' >"$OLD/electron"; chmod +x "$OLD/electron"
+if HOME="$H" PATH="$MP:$H/.local/bin" STUB_LOG="$H/stub.log" STUB_NPM_EXIT=1 GS_TRANSCRIPTOR_SKIP_NPM=0 \
+	"$SH" -c '. "$1/lib/gs-transcriptor/common.sh"; . "$1/lib/gs-transcriptor/electron.sh"; desktop_install_electron' \
+	sh "$H/.local/share/gs-transcriptor/app" >/dev/null 2>"$TMP_ROOT/err"; then
+	fail "failed npm update should fail"
+fi
+assert_eq "$(cat "$OLD/electron")" "old-electron" "failed npm update kept previous Electron"
+[ -z "$(find "$H/.local/share/gs-transcriptor" -maxdepth 1 -name '.desktop-npm.*' -print 2>/dev/null)" ] || fail "failed npm update left staging dir"
+pass "a failed Electron npm update keeps the previous node_modules"
 
 # --- T2: menu entry and icon (S5) -------------------------------------------
 H=$(new_home t2-menu-linux)
@@ -437,6 +451,30 @@ assert_file_contains "$APP/Contents/MacOS/gs-transcriptor" "GS_TRANSCRIPTOR_LAUN
 assert_file_contains "$APP/Contents/MacOS/gs-transcriptor" "exec $H/.local/bin/gs-transcriptor \"\$@\"" "macOS launcher execs the bin link"
 [ ! -e "$H/.local/share/applications/gs-transcriptor.desktop" ] || fail "macOS install created a Linux .desktop"
 pass "macOS creates ~/Applications/GS Transcriptor.app with Info.plist and launcher"
+
+# --- R3-003: macOS launcher restores the install-time PATH -------------------
+rm "$H/.local/bin/gs-transcriptor"
+printf '#!/bin/sh\nprintf "%%s\\n" "$PATH"\n' >"$H/.local/bin/gs-transcriptor"
+chmod +x "$H/.local/bin/gs-transcriptor"
+out=$(env -i HOME="$H" "$APP/Contents/MacOS/gs-transcriptor") || fail "macOS launcher failed with empty PATH"
+assert_eq "$out" "$MP:$H/.local/bin" "macOS launcher restores install-time PATH"
+pass "macOS launcher restores install-time PATH under Finder/launchd"
+
+# --- R3-001: install never overwrites a foreign menu entry -------------------
+H=$(new_home r3-001)
+mkdir -p "$H/.local/share/applications" "$H/Applications/GS Transcriptor.app/Contents/MacOS"
+printf '[Desktop Entry]\nName=User\n' >"$H/.local/share/applications/gs-transcriptor.desktop"
+printf '#!/bin/sh\necho foreign\n' >"$H/Applications/GS Transcriptor.app/Contents/MacOS/gs-transcriptor"
+chmod +x "$H/Applications/GS Transcriptor.app/Contents/MacOS/gs-transcriptor"
+HOME="$H" PATH="$MP:$H/.local/bin" STUB_OS=Linux GS_TRANSCRIPTOR_SOURCE="$ROOT" GS_TRANSCRIPTOR_SKIP_NPM=1 \
+	"$SH" "$ROOT/install.sh" >/dev/null 2>"$TMP_ROOT/err" || fail "r3-001 linux install failed"
+assert_file_line "$H/.local/share/applications/gs-transcriptor.desktop" "Name=User" "foreign Linux entry kept"
+assert_contains "$(cat "$TMP_ROOT/err")" "aviso" "Linux install warns about foreign entry"
+HOME="$H" PATH="$MP:$H/.local/bin" STUB_OS=Darwin GS_TRANSCRIPTOR_SOURCE="$ROOT" GS_TRANSCRIPTOR_SKIP_NPM=1 \
+	"$SH" "$ROOT/install.sh" >/dev/null 2>"$TMP_ROOT/err" || fail "r3-001 macos install failed"
+assert_file_contains "$H/Applications/GS Transcriptor.app/Contents/MacOS/gs-transcriptor" "echo foreign" "foreign macOS launcher kept"
+assert_contains "$(cat "$TMP_ROOT/err")" "aviso" "macOS install warns about foreign bundle"
+pass "install leaves foreign Linux and macOS menu entries untouched with a warning"
 
 # --- T2: uninstall removes only our menu entries ----------------------------
 H=$(new_home t2-uninstall-menu)

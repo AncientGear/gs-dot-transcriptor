@@ -24,6 +24,10 @@ menu_install_linux() {
 	menu_desktop="$menu_apps_dir/gs-transcriptor.desktop"
 	menu_icon="$GS_TRANSCRIPTOR_APP_DIR/desktop/assets/gs-transcriptor.png"
 	menu_bin="$GS_TRANSCRIPTOR_BIN_DIR/gs-transcriptor"
+	if [ -e "$menu_desktop" ] && ! grep -F -- "$MENU_MARKER" "$menu_desktop" >/dev/null 2>&1; then
+		printf 'gs-transcriptor: aviso: dejo %s: no es la entrada que creó el instalador\n' "$menu_desktop" >&2
+		return 0
+	fi
 	if ! mkdir -p "$menu_apps_dir"; then
 		printf 'gs-transcriptor: error: no pude crear %s\n' "$menu_apps_dir" >&2
 		return 1
@@ -61,6 +65,10 @@ menu_install_macos() {
 	menu_macos_dir="$menu_contents/MacOS"
 	menu_exec="$menu_macos_dir/gs-transcriptor"
 	menu_bin="$GS_TRANSCRIPTOR_BIN_DIR/gs-transcriptor"
+	if [ -e "$menu_app" ] && { [ ! -f "$menu_exec" ] || ! grep -F -- "$MENU_MARKER" "$menu_exec" >/dev/null 2>&1; }; then
+		printf 'gs-transcriptor: aviso: dejo %s: no es el lanzador que creó el instalador\n' "$menu_app" >&2
+		return 0
+	fi
 	if ! mkdir -p "$menu_macos_dir"; then
 		printf 'gs-transcriptor: error: no pude crear %s\n' "$menu_macos_dir" >&2
 		return 1
@@ -105,6 +113,8 @@ EOF
 		printf '%s: launcher removed by gs-transcriptor --uninstall\n' "$MENU_MARKER"
 		printf 'GS_TRANSCRIPTOR_LAUNCHER=menu\n'
 		printf 'export GS_TRANSCRIPTOR_LAUNCHER\n'
+		printf 'PATH=%s\n' "$(gs_transcriptor_quote "${PATH:-/usr/bin:/bin}")"
+		printf 'export PATH\n'
 		printf 'exec %s "$@"\n' "$menu_bin_quoted"
 	} >"$menu_exec_tmp"; then
 		rm -f "$menu_exec_tmp"

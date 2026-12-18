@@ -43,16 +43,36 @@ desktop_install_electron() {
 		return 1
 	fi
 	desktop_npm_log="$desktop_log_dir/npm-install.log"
+	desktop_stage="$GS_TRANSCRIPTOR_HOME/.desktop-npm.$$"
+	desktop_old="$desktop_dir/node_modules.old.$$"
+	if ! mkdir -p "$desktop_stage" || ! cat "$desktop_dir/package.json" >"$desktop_stage/package.json"; then
+		rm -rf "$desktop_stage"
+		printf 'gs-transcriptor: error: no pude preparar la instalación de Electron en %s\n' "$desktop_stage" >&2
+		return 1
+	fi
 	if [ -f "$desktop_dir/package-lock.json" ]; then
-		if ! (cd "$desktop_dir" && npm ci --no-audit --no-fund) >"$desktop_npm_log" 2>&1; then
+		cat "$desktop_dir/package-lock.json" >"$desktop_stage/package-lock.json" || { rm -rf "$desktop_stage"; return 1; }
+		if ! (cd "$desktop_stage" && npm ci --no-audit --no-fund) >"$desktop_npm_log" 2>&1; then
+			rm -rf "$desktop_stage"
 			printf 'gs-transcriptor: error: no pude instalar la app de escritorio con npm; mirá el log en %s\n' "$desktop_npm_log" >&2
 			return 1
 		fi
 	else
-		if ! (cd "$desktop_dir" && npm install --no-audit --no-fund) >"$desktop_npm_log" 2>&1; then
+		if ! (cd "$desktop_stage" && npm install --no-audit --no-fund) >"$desktop_npm_log" 2>&1; then
+			rm -rf "$desktop_stage"
 			printf 'gs-transcriptor: error: no pude instalar la app de escritorio con npm; mirá el log en %s\n' "$desktop_npm_log" >&2
 			return 1
 		fi
 	fi
+	if [ -d "$desktop_stage/node_modules" ]; then
+		if [ -e "$desktop_dir/node_modules" ]; then mv "$desktop_dir/node_modules" "$desktop_old" || { rm -rf "$desktop_stage"; return 1; }; fi
+		if ! mv "$desktop_stage/node_modules" "$desktop_dir/node_modules"; then
+			if [ -e "$desktop_old" ]; then mv "$desktop_old" "$desktop_dir/node_modules" || true; fi
+			rm -rf "$desktop_stage"
+			printf 'gs-transcriptor: error: no pude reemplazar node_modules en %s\n' "$desktop_dir" >&2
+			return 1
+		fi
+	fi
+	rm -rf "$desktop_stage" "$desktop_old"
 	return 0
 }

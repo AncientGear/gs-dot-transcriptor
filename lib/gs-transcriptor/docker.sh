@@ -256,8 +256,38 @@ docker_service_running() {
 	[ -n "$docker_ps_out" ]
 }
 
+docker_lock_acquire() {
+	mkdir -p "$GS_TRANSCRIPTOR_HOME/run" || return 1
+	docker_lock_try=0
+	while ! mkdir "$GS_TRANSCRIPTOR_HOME/run/docker.lock" 2>/dev/null; do
+		docker_lock_try=$((docker_lock_try + 1))
+		if [ "$docker_lock_try" -ge 600 ]; then printf 'gs-transcriptor: error: otra instancia está iniciando Docker\n' >&2; return 1; fi
+		sleep 0.1
+	done
+	docker_lock_held=1
+}
+docker_lock_release() { [ "${docker_lock_held:-0}" != 1 ] || rmdir "$GS_TRANSCRIPTOR_HOME/run/docker.lock" 2>/dev/null || true; docker_lock_held=0; }
+docker_launcher_register() {
+	mkdir -p "$GS_TRANSCRIPTOR_HOME/run" 2>/dev/null && printf '%s\n' "$$" >"$GS_TRANSCRIPTOR_HOME/run/launcher.$$" 2>/dev/null || true
+}
+docker_launcher_unregister() { rm -f "$GS_TRANSCRIPTOR_HOME/run/launcher.$$" 2>/dev/null || true; }
+docker_other_launchers() {
+	for docker_f in "$GS_TRANSCRIPTOR_HOME"/run/launcher.*; do
+		docker_p=${docker_f##*.}
+		case "$docker_p" in ''|*[!0-9]*) continue ;; esac
+		if [ "$docker_p" != "$$" ] && kill -0 "$docker_p" 2>/dev/null; then return 0; fi
+	done
+	return 1
+}
 docker_start() {
 	docker_require || return 1
+	docker_lock_acquire || return 1
+	docker_start_locked
+	docker_lock_rc=$?
+	docker_lock_release
+	return "$docker_lock_rc"
+}
+docker_start_locked() {
 	if ! command -v curl >/dev/null 2>&1; then
 		printf 'gs-transcriptor: error: falta curl para esperar a que el contenedor responda\n' >&2
 		return 1
@@ -273,6 +303,7 @@ docker_start() {
 		# A previous launch already owns the stack: attach to it and leave it
 		# running when this invocation exits (its Electron gets the single-instance
 		# lock and shows the existing app).
+		docker_lock_release
 		docker_wait_health || return 1
 		docker_show_ui
 		return 0
@@ -286,6 +317,8 @@ docker_start() {
 		return 1
 	fi
 	GS_DOCKER_STARTED=1
+	: >"$GS_TRANSCRIPTOR_HOME/run/docker.owner" 2>/dev/null || true
+	docker_lock_release
 	docker_wait_health || return 1
 	docker_show_ui
 }
