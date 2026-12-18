@@ -255,7 +255,7 @@ botón «ocultar panel» llama a `window.gsDot.hide()`.
 ### Windows
 
 En Windows está el loopback de Electron: el handler de `getDisplayMedia` devuelve la pantalla principal con
-`audio: 'loopback'`. `GS_DOT_LOOPBACK=1` fuerza `audio: 'loopback'` en cualquier plataforma (escape hatch).
+`audio: 'loopback'`. `GS_DOT_LOOPBACK=1` fuerza `audio: 'loopback'` en cualquier plataforma (escape hatch); en macOS 15+ además desactiva el selector nativo y vuelve al handler propio.
 
 ### Audio del sistema en macOS
 

@@ -83,9 +83,11 @@ function displayMediaPolicy(platform, version = '', { forceLoopback = false } = 
   }
   if (platform === 'darwin') {
     const macos = macosSystemAudioSupport(version);
-    const useSystemPicker = macos.supported && isMacVersionAtLeast(version, MACOS_SYSTEM_PICKER) === true;
     // macOS 15+ handles display + system audio in the native picker; the custom
-    // handler is not invoked, so loopback is only offered on macOS 13-14.
+    // handler is not invoked, so loopback is only offered on macOS 13-14 --
+    // unless GS_DOT_LOOPBACK=1 forces the custom handler, as on every platform.
+    const useSystemPicker =
+      forceLoopback !== true && macos.supported && isMacVersionAtLeast(version, MACOS_SYSTEM_PICKER) === true;
     const loopback = !useSystemPicker && (macos.supported || forceLoopback === true);
     return {
       platform,

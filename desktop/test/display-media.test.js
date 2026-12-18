@@ -108,3 +108,10 @@ test('other platforms stay without loopback unless forced', () => {
   assert.equal(policy.pipewire, false);
   assert.equal(displayAudioForRequest(policy, true), null);
 });
+
+test('GS_DOT_LOOPBACK=1 on macOS 15+ keeps the custom handler with loopback', () => {
+  const forced = displayMediaPolicy('darwin', '15.2', { forceLoopback: true });
+  assert.equal(forced.useSystemPicker, false);
+  assert.equal(forced.loopback, true);
+  assert.equal(forced.audio, 'loopback');
+});
