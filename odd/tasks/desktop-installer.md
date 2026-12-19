@@ -43,7 +43,7 @@ odd/tasks/installable.md (v0.2.0, main @ cabf92d).
 | T2 | S4, S5 | writer after T1: Electron via npm at install, menu entry + icon (Linux .desktop, macOS ~/Applications), uninstall cleanup, tests | 631388b |
 | T3 | S3 | writer parallel with T1: macOS system-audio capture in the desktop app (research first) | f8b9e9e, 720cd38, 8c5ca33 |
 | T5 | S7, S6 | writer: local pi + Cuentas helper at install, engine/home selection, wizard default mode, tests | 2894c1e |
-| T4 | S1–S7 | inline: README, end-to-end on this Linux machine, release | — |
+| T4 | S1–S7 | inline: README, end-to-end on this Linux machine, release | 988e476 |
 
 ## Log
 
@@ -148,3 +148,23 @@ odd/tasks/installable.md (v0.2.0, main @ cabf92d).
   alternatives. Exported with Electron offscreen to desktop/assets (gs-transcriptor.svg, -512/-128/.png 256, tray.png
   44 px) and wired in desktop/lib/icon.js (createAppIcon for window/dock, createTrayIcon 22 px), pink dot as fallback.
   Checked: both images load non-empty (256x256, 22x22) under xvfb; desktop tests 49/49.
+- **L13** (T4, pending parent commit): README «Instalación» reescrita contra el código (instalador con Node 22+/npm y Pi local si no
+  hay `gentle-shell`, entrada de menú e iconos; primer `gs-transcriptor` con asistente y regla daemon→docker→daemon local; menú;
+  flags de `--reconfigure`; `--uninstall [--purge]`, `--update`, `--help`, `--version`; archivos, variables, audio del sistema en macOS
+  13+/15+ picker/permiso/electron#52738/no probado en Mac real; nota de actualización desde v0.2.0 con subcomandos eliminados);
+  `desktop/README.md` menciona `desktop/assets`. E2E aislado en Linux (`HOME`/XDG/`GS_TRANSCRIPTOR_HOME`/`GS_TRANSCRIPTOR_BIN_DIR`
+  bajo un `mktemp -d`, sin `gentle-shell` en PATH, puerto 4475, sin Docker ni ventanas en pantalla):
+  `GS_TRANSCRIPTOR_SOURCE=<repo> sh install.sh` 19 s (Electron 45.6.1 + pi 1.8.0 local); `--reconfigure --mode daemon --gpu off
+  --port 4475 --engine <pi local> --whisper-model tiny` 0 s; `.desktop` con icono 256×256 en XDG_DATA_HOME; `xvfb-run -a env
+  GS_DOT_SELFTEST=1 gs-transcriptor` 142 s (venv y Whisper tiny incluidos). Informe: daemon spawned por Electron desde el venv (pid
+  1087069), `/health` 200 `{ok:true}`, proof ok (4,7 ms), `trayReady:true`, ventana cargada `http://127.0.0.1:4475/?shell=desktop` con
+  captura no vacía; al salir la app el daemon terminó (SIGTERM) y el puerto 4475 quedó libre. El selftest salió 1 y `report.ok:false`
+  sólo porque en Xvfb sin window manager `win.minimize()` no hace nada (`hiddenViaIpc:false`, `minimizedToDock:false`).
+  `--uninstall --purge` 1 s (rc 0): borró app, enlace, venv, motor local con `engine/home`, `gs-transcriptor`, `gs-dot` y el `.desktop`;
+  quedaron en el temp `gs-dot-desktop/` (caché, `settings.json`, `window-state.json`, `logs/daemon.log`) y `applications/mimeinfo.cache`
+  (más cachés de npm/pip/HF en el HOME aislado). Sin procesos residuales del temp ni puerto 4475; `rm` bloqueado por el guard
+  (el temp queda en `/tmp/gpLoEXst/gaPetM42/gs-transcriptor-e2e.ks8UaX`).
+- **L14** (delivery): the range after the escalated review (9040b96 lock fix + d9e03a2 icon) exceeded the native review
+  budget because of the design artboards; user decision "Dejarlo sin review automática y subir (recomendado)" — left
+  without native review on purpose, backed by its tests. Version 0.3.0. Known leftover: `--uninstall --purge` keeps the
+  Electron userData dir `~/.config/gs-dot-desktop` (window state, logs).
