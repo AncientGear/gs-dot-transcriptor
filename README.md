@@ -22,51 +22,114 @@ Un solo comando, sin root y sin clonar el repo:
 curl -fsSL https://raw.githubusercontent.com/AncientGear/gs-dot-transcriptor/main/install.sh | sh
 ```
 
-Instala la app en `~/.local/share/gs-transcriptor/app`, deja el comando `gs-transcriptor` en `~/.local/bin` (avisa si ese
-directorio no está en `PATH`) y termina pidiendo `gs-transcriptor setup`. Para correr desde el código fuente, con la app de
-escritorio incluida, seguí [Uso rápido](#uso-rápido).
+Copia la app en `${GS_TRANSCRIPTOR_HOME:-~/.local/share/gs-transcriptor}/app`, deja el enlace
+`$GS_TRANSCRIPTOR_BIN_DIR/gs-transcriptor` (por defecto `~/.local/bin/gs-transcriptor`) y avisa si ese directorio no está
+en `PATH`. Si ya existe un archivo que no es un enlace del instalador, no lo pisa.
+
+Además:
+
+- Instala Electron con `npm` en `app/desktop` (requiere Node.js 22 o posterior y `npm`; la salida va a
+  `$GS_TRANSCRIPTOR_HOME/logs/npm-install.log` y un error en español si falta o falla).
+- Si no encuentra `gentle-shell` en `PATH`, instala el motor Pi local
+  (`@earendil-works/pi-coding-agent` 1.8.0) en `$GS_TRANSCRIPTOR_HOME/engine/node_modules` y crea su home privado
+  `engine/home` (`0700`). Con `gentle-shell` en `PATH` no instala motor: usa el tuyo.
+- Crea la entrada del menú: en Linux
+  `${XDG_DATA_HOME:-~/.local/share}/applications/gs-transcriptor.desktop` (`Name=GS Transcriptor`,
+  `Exec=env GS_TRANSCRIPTOR_LAUNCHER=menu <enlace>`, `Icon=<app>/desktop/assets/gs-transcriptor.png`, sin terminal);
+  en macOS `~/Applications/GS Transcriptor.app` (el lanzador guarda el `PATH` de la instalación). Si la entrada ya
+  existe y no la creó el instalador, la deja y avisa.
+- Termina indicando `gs-transcriptor` como siguiente paso.
+
+Para correr desde el código fuente, con la app de escritorio incluida, seguí [Uso rápido](#uso-rápido).
 
 ### Requisitos
 
-| Modo | Necesitás |
+| Qué | Para qué |
 | :-- | :-- |
-| **daemon** | `python3` 3.10 o superior y `curl`. Linux: systemd de usuario (`systemctl --user`) o, si no está disponible, un daemon `nohup`. macOS: `launchctl` (agente launchd). CUDA sólo en Linux con una NVIDIA que funcione (`nvidia-smi -L`): `--gpu auto` la detecta, `--gpu on` la fuerza (en macOS avisa y usa CPU); si no, Whisper corre en CPU. El motor que traduce se elige con `--engine` (si no, detecta `gentle-shell --`, `pi` o `none`) |
-| **docker** | Docker con Compose v2 (`docker compose`) y el daemon de Docker corriendo. GPU sólo en Linux, con `nvidia-container-toolkit` instalado y un runtime `nvidia` visible en `docker info`. La imagen se descarga de `ghcr.io/ancientgear/gs-dot` (no se compila) |
+| **Node.js 22+ y `npm`** | Instalar la app de escritorio (Electron); Node 22+ es requisito también del ayudante de Cuentas, y sin `gentle-shell` se usa además para instalar el motor Pi local. |
+| **`python3` 3.10+** | Modo daemon: el lanzador crea `$GS_TRANSCRIPTOR_HOME/venv` e instala `backend/requirements.txt` la primera vez (más `requirements-gpu.txt` si Whisper usa GPU). |
+| **Docker + Docker Compose v2** (`docker compose`, daemon corriendo) | Modo docker. La imagen es `ghcr.io/ancientgear/gs-dot` (tag `GS_TRANSCRIPTOR_IMAGE`, por defecto `latest`; con GPU `<tag>-gpu`): se descarga, no se compila. Usa `curl` para esperar `/health`. |
+| **`gentle-shell` (opcional)** | Si está en `PATH`, el motor de traducción es `gentle-shell --` (tus cuentas y tu home, `claude-bridge` incluido) y el modo por defecto del asistente es `daemon`. Si no está, se instala el Pi local y las cuentas viven en `engine/home`. |
+| **GPU NVIDIA (opcional, sólo Linux)** | Con `nvidia-smi -L` funcionando, `--gpu auto` la detecta y `--gpu on` la fuerza; en macOS `on` avisa y usa CPU. Sin GPU, Whisper corre en CPU. En modo docker la GPU necesita `nvidia-container-toolkit` y un runtime `nvidia` visible en `docker info`. |
+| **Para descargar** | `git`, o `curl` + `tar` si no hay `git` (o `GS_TRANSCRIPTOR_SOURCE=<dir>` para instalar desde un checkout local). |
 
-### Configurar (`gs-transcriptor setup`)
+### Primer `gs-transcriptor`
 
-Sin flags y con terminal, abre un asistente que pregunta modo, GPU, puerto, idiomas, motor y modelo de Whisper. Cada
-opción se puede pasar como flag (no interactivo) y queda guardada en `install.env`; después `gs-transcriptor start` no necesita
-argumentos. `gs-transcriptor config` imprime lo guardado (nunca la clave).
+`gs-transcriptor` es el único comando de uso diario. Al correrlo:
+
+- **Sin configuración guardada** (y con terminal): abre el asistente, pregunta modo, GPU, puerto, idiomas de origen y
+  destino, motor (sólo en modo daemon) y modelo de Whisper, valida cada respuesta, guarda `install.env` y arranca.
+- **Sin configuración y sin terminal** (por ejemplo, lanzado desde un script): falla con el error en español que
+  indica correr `--reconfigure`, sin guardar nada. Si se abrió desde la entrada del menú
+  (`GS_TRANSCRIPTOR_LAUNCHER=menu`), en su lugar abre una terminal y corre `gs-transcriptor` adentro (Linux:
+  `x-terminal-emulator -e`, `gnome-terminal --`, `konsole -e`, `xfce4-terminal -x` o `xterm -e`, el primero que
+  exista; macOS: Terminal por `osascript` o `open -a Terminal`); si no hay terminal, imprime el error y además lo
+  muestra con `notify-send`/`zenity` (o un diálogo de `osascript`) si están disponibles.
+- **Con configuración guardada**: arranca directo según el modo guardado y abre la app de escritorio. Arrancar
+  significa levantar el backend y abrir la app: en modo daemon, Electron arranca el daemon con el Python del venv;
+  en modo docker, se hace `docker compose pull` y `up -d`, se espera `/health` y Electron se adjunta al contenedor.
+  **Cerrar la app detiene el backend que arrancó** (el daemon que lanzó Electron, o el contenedor que levantó esa
+  ejecución con `docker compose stop`, conservando volúmenes y configuración). Si ya había un daemon o contenedor
+  corriendo, la app se le adjunta y no lo detiene al salir; una segunda instancia de la app enfoca la existente.
+
+**Modo por defecto del asistente:** con `gentle-shell` en `PATH` → `daemon`; si no, con Docker instalado y corriendo
+(`docker info`) → `docker`; si no → `daemon` con el Pi local. El asistente imprime una línea explicando la elección.
+`--mode` la pisa.
+
+Defaults del asistente: GPU `auto`; puerto `4318`; idioma de origen `auto`; idioma de destino `es`; motor
+`gentle-shell --` si está en `PATH`, si no el Pi local (`$GS_TRANSCRIPTOR_HOME/engine/node_modules/.bin/pi`), si no
+`none`; modelo Whisper `small` cuando la GPU queda habilitada y `base` cuando no.
+
+### Menú de aplicaciones
+
+La entrada deja `GS_TRANSCRIPTOR_LAUNCHER=menu` en el entorno. Al lanzarla hace lo mismo que el comando pelado; la
+primera vez, sin configuración y sin terminal, abre una terminal para el asistente como se describe arriba. Los
+iconos viven en `desktop/assets/` (`gs-transcriptor.png` 256×256 para la ventana y la entrada del menú, `tray.png`
+44 px usado a 22 px en la bandeja, más el SVG y las variantes 512/128); si faltan, se usa el punto rosa histórico.
+
+### Reconfigurar (`gs-transcriptor --reconfigure`)
+
+Sin flags y con terminal abre el mismo asistente; con flags no pregunta y guarda lo indicado (también acepta
+`--flag=valor`). Valida todo antes de escribir `install.env`.
 
 | Flag | Valores | Por defecto |
 | :-- | :-- | :-- |
-| `--mode` | `daemon`, `docker` | `daemon` |
+| `--mode` | `daemon`, `docker` | la regla de modo por defecto de arriba |
 | `--gpu` | `auto`, `on`, `off` | `auto` |
 | `--port` | entero 1–65535 | `4318` |
 | `--source-lang` | `auto`, `en`, `es` | `auto` |
 | `--target-lang` | `en`, `es` | `es` |
-| `--engine` | comando (`TRANSLATOR_CMD`); en Docker se guarda pero no se usa | `gentle-shell --` si está, si no `pi`, si no `none` |
-| `--whisper-model` | `tiny`, `base`, `small`, `medium` | `small` con GPU, `base` en CPU |
+| `--engine` | comando del motor (`TRANSLATOR_CMD`); en Docker se guarda pero no se usa | `gentle-shell --` si está, si no el Pi local, si no `none` |
+| `--whisper-model` | `tiny`, `base`, `small`, `medium` | `small` con GPU habilitada, `base` si no |
 
-### Día a día
+`--reconfigure` termina recordando que se abra la app con `gs-transcriptor`.
+
+### Desinstalar y actualizar
 
 | Comando | Qué hace |
 | :-- | :-- |
-| `gs-transcriptor start` | Arranca según el modo guardado (servicio systemd/launchd o daemon `nohup`; contenedor en Docker), espera a `/health` y muestra cómo abrir la UI |
-| `gs-transcriptor status` | Muestra modo, puerto, GPU, estado del servicio/contenedor y `/health` |
-| `gs-transcriptor logs` | Sigue los logs (`journalctl --user -u gs-transcriptor.service` o `daemon.log`; `docker compose logs` en Docker) |
-| `gs-transcriptor stop` | Detiene; conserva configuración, venv, clave y unidad/compose |
-| `gs-transcriptor update` | Actualiza (`git pull --ff-only`, re-instala desde el checkout local o vuelve a bajar `install.sh`) y pide `gs-transcriptor start` |
-| `gs-transcriptor uninstall` | Detiene y quita app, enlace, venv, logs, run y unidad/compose; pregunta antes de borrar la configuración si hay terminal |
-| `gs-transcriptor uninstall --purge` | Igual, y además borra `${XDG_CONFIG_HOME:-~/.config}/gs-transcriptor` y, en modo daemon, `${XDG_CONFIG_HOME:-~/.config}/gs-dot`, incluida la clave de acceso, sin preguntar |
+| `gs-transcriptor --uninstall` | Se niega si la app de este install sigue abierta. Detiene y quita el backend del modo guardado (en daemon: un servicio systemd/launchd de v0.2.0 si quedó, el pid, venv, run y logs; en docker: `docker compose down --volumes`, compose y `docker/`), la entrada del menú y el lanzador de macOS, el motor Pi local (conserva `engine/home` con las cuentas), la app y el enlace de `gs-transcriptor` (sólo si es el que creó el instalador). Conserva la configuración: si hay terminal pregunta si borrar `gs-transcriptor` (y, en daemon, `gs-dot`), y si no, dice dónde vive la clave y que use `--purge`. |
+| `gs-transcriptor --uninstall --purge` | Igual y además borra `${XDG_CONFIG_HOME:-~/.config}/gs-transcriptor` (incluida la config de Docker y su clave), `${XDG_CONFIG_HOME:-~/.config}/gs-dot` en modo daemon (`token` y `settings.json`, con la clave de acceso) y `$GS_TRANSCRIPTOR_HOME/engine` completo (incluido `engine/home` con las cuentas del motor local), sin preguntar. |
+| `gs-transcriptor --update` | Con `.git` en la app: `git pull --ff-only`, reinstala Electron, el motor local si corresponde y la entrada del menú. Si se instaló desde un checkout local (`GS_TRANSCRIPTOR_SOURCE`), vuelve a correr ese `install.sh`; si no, descarga y corre `install.sh` de nuevo. Después pide abrir la app con `gs-transcriptor`. |
+| `gs-transcriptor --help` / `-h` | Muestra el uso, las opciones y los flags de `--reconfigure`. |
+| `gs-transcriptor --version` / `-V` | Muestra `gs-transcriptor <versión>`. |
+
+`--uninstall` y `--update` no aceptan argumentos extra; un comando o flag desconocido termina con código 2 y el uso
+en el error.
+
+> **Actualizar desde v0.2.0:** los subcomandos `gs-transcriptor setup`, `start`, `stop`, `status`, `logs` y `config`
+> fueron eliminados (ahora fallan con código 2 y el uso nuevo). Ya no se genera servicio systemd/launchd: el daemon lo
+> arranca Electron con el venv y se detiene al cerrar la app. Para actualizar, volvé a correr la línea de instalación
+> (actualiza en el lugar y conserva tu configuración); `--uninstall` limpia una unidad systemd o plist v0.2.0 que
+> haya quedado.
 
 ### Abrir la UI
 
-Después de `gs-transcriptor start`, si la salida es una terminal se imprime `http://127.0.0.1:<puerto>/#token=<clave>`; en un pipe,
-un log o cualquier salida no interactiva se imprime sólo la URL base y la ruta del archivo de clave. La clave está en
-`${XDG_CONFIG_HOME:-~/.config}/gs-dot/token` en modo daemon y en `${XDG_CONFIG_HOME:-~/.config}/gs-transcriptor/docker/token` en modo Docker (archivo
-`0600`). La UI se usa desde el navegador.
+Normalmente no hay que hacer nada: la app de escritorio carga el panel del daemon sola. La UI también sirve en el
+navegador; la clave de acceso está en `${XDG_CONFIG_HOME:-~/.config}/gs-dot/token` en modo daemon y en
+`${XDG_CONFIG_HOME:-~/.config}/gs-transcriptor/docker/token` en modo Docker (archivos `0600`). En modo Docker, si la
+salida es una terminal se imprime `http://127.0.0.1:<puerto>/#token=<clave>`; en un pipe o log se imprime sólo la URL
+base y la ruta del archivo de la clave.
 
 ### Dónde queda todo
 
@@ -75,33 +138,57 @@ un log o cualquier salida no interactiva se imprime sólo la URL base y la ruta 
 | App | `$GS_TRANSCRIPTOR_HOME/app` (por defecto `~/.local/share/gs-transcriptor/app`) |
 | Comando | `$GS_TRANSCRIPTOR_BIN_DIR/gs-transcriptor` (por defecto `~/.local/bin/gs-transcriptor`) |
 | Venv del daemon | `$GS_TRANSCRIPTOR_HOME/venv` |
-| Logs y pid sin systemd | `$GS_TRANSCRIPTOR_HOME/logs/daemon.log`, `$GS_TRANSCRIPTOR_HOME/run/daemon.pid` |
-| Servicio | `~/.config/systemd/user/gs-transcriptor.service` (Linux) o `~/Library/LaunchAgents/com.ancientgear.gs-transcriptor.plist` (macOS) |
-| Config y clave | `${XDG_CONFIG_HOME:-~/.config}/gs-transcriptor`: `install.env`, `daemon.env`; en Docker la config/clave vive en `gs-transcriptor/docker`. El daemon conserva `${XDG_CONFIG_HOME:-~/.config}/gs-dot`: `token`, `settings.json` |
-| Compose (Docker) | `$GS_TRANSCRIPTOR_HOME/docker/compose.yaml`; volumen `gs-transcriptor-home` |
+| Motor Pi local | `$GS_TRANSCRIPTOR_HOME/engine/node_modules`; su home privado `engine/home` (`0700`) |
+| Logs de instalación | `$GS_TRANSCRIPTOR_HOME/logs/npm-install.log` y `engine-npm-install.log` |
+| Log del daemon | `${XDG_CONFIG_HOME:-~/.config}/gs-dot-desktop/logs/daemon.log` (stdout/stderr del daemon que arranca Electron) |
+| Entrada del menú | Linux `${XDG_DATA_HOME:-~/.local/share}/applications/gs-transcriptor.desktop`; macOS `~/Applications/GS Transcriptor.app` |
+| Configuración | `${XDG_CONFIG_HOME:-~/.config}/gs-transcriptor`: `install.env`, `daemon.env` (`0600`); en Docker `docker/` (`0700`) con `token` |
+| Datos del daemon | `${XDG_CONFIG_HOME:-~/.config}/gs-dot`: `token`, `settings.json` |
+| Datos de la app de escritorio | `${XDG_CONFIG_HOME:-~/.config}/gs-dot-desktop/`: `settings.json`, `window-state.json`, `logs/daemon.log` |
+| Compose (Docker) | `$GS_TRANSCRIPTOR_HOME/docker/compose.yaml`; volumen `gs-transcriptor-home`; bind de `${XDG_CONFIG_HOME:-~/.config}/gs-transcriptor/docker` |
 
 ### Variables de entorno de la instalación
 
 | Variable | Por defecto | Qué hace |
 | :-- | :-- | :-- |
-| `GS_TRANSCRIPTOR_HOME` | `~/.local/share/gs-transcriptor` | Raíz de la instalación (app, venv, logs, run, compose) |
-| `GS_TRANSCRIPTOR_BIN_DIR` | `~/.local/bin` | Dónde queda el enlace `gs-transcriptor` |
+| `GS_TRANSCRIPTOR_HOME` | `~/.local/share/gs-transcriptor` | Raíz de la instalación (app, venv, motor, logs, run, compose) |
+| `GS_TRANSCRIPTOR_BIN_DIR` | `~/.local/bin` | Dónde queda el enlace `gs-transcriptor` y el lanzador de macOS |
 | `GS_TRANSCRIPTOR_REPO` | `https://github.com/AncientGear/gs-dot-transcriptor` | Repo que clona o descarga el instalador |
 | `GS_TRANSCRIPTOR_REF` | `main` | Rama, tag o ref a descargar |
 | `GS_TRANSCRIPTOR_SOURCE` | — | Directorio local a copiar en vez de descargar (instalar desde un checkout) |
 | `GS_TRANSCRIPTOR_IMAGE` | `latest` | Tag de `ghcr.io/ancientgear/gs-dot` en modo Docker; con GPU usa `<tag>-gpu` |
+| `GS_TRANSCRIPTOR_SKIP_NPM` | — | `1`: omite la comprobación de Node/npm y la instalación de Electron y del motor Pi local (pruebas) |
+| `GS_TRANSCRIPTOR_LAUNCHER` | — | La entrada del menú lo pone en `menu` para habilitar la terminal del primer arranque |
+| `GS_TRANSCRIPTOR_HEALTH_TIMEOUT` | `180` | Segundos que espera el modo Docker a `/health`; en modo daemon la app espera 60 s |
 
-La espera de `/health` (120 s en daemon, 180 s en Docker) se ajusta con `GS_TRANSCRIPTOR_HEALTH_TIMEOUT`. Las variables del
-daemon (`GS_DOT_CONFIG_DIR`, `GS_DOT_ALLOWED_ORIGINS`, etc.) están en [Configuración](#configuración).
+Las variables del daemon (`GS_DOT_CONFIG_DIR`, `GS_DOT_ALLOWED_ORIGINS`, etc.) están en [Configuración](#configuración).
+
+### Audio del sistema en macOS
+
+La app usa captura de audio del sistema también en macOS (S3):
+
+- **macOS 13 Ventura o posterior** (ScreenCaptureKit); en macOS 12 o anterior no hay loopback y el panel lo avisa.
+- **macOS 15 o posterior:** `getDisplayMedia` usa el selector nativo (`useSystemPicker: true`); el handler de JS no se
+  invoca y los handlers de permisos exigen el origen del daemon y una prueba fresca de la clave en cada concesión.
+- **macOS 14.2+:** Chromium/Electron usa CoreAudio Tap, condicionado al permiso TCC **Grabación de audio del sistema**
+  («System Audio Recording»); en macOS 13–14 se usa el handler propio con `audio: 'loopback'` sobre la pantalla
+  principal. Límite conocido de Electron 45 en esa combinación: `electron/electron#52738` — la pista de loopback
+  puede nacer `ended` sin muestras porque el sondeo TCC de CoreAudio Tap sólo corre desde el selector nativo.
+- **Permiso:** Ajustes del Sistema → Privacidad y seguridad → Grabación de pantalla y audio del sistema (macOS 15+;
+  antes «Grabación de pantalla» y/o «Grabación de audio del sistema»). Si se concede después de un intento fallido,
+  reiniciá la app. Si la pista falta o nace `ended`, el panel muestra un mensaje en español con la versión mínima
+  (macOS 13.0) y la ruta de Ajustes.
+- **No verificado en una Mac real todavía:** esta máquina de desarrollo es Linux; el flujo macOS está cubierto por
+  tests de política pero no se probó en hardware Apple.
 
 ### Límites conocidos de la instalación
 
-- **Sin app de escritorio:** `gs-transcriptor` no instala Electron; se usa desde el navegador. El audio del sistema se captura
-  compartiendo una pestaña con «Compartir audio» (el contenedor Docker no ve PipeWire).
-- **Idiomas guardados pero todavía no aplicados:** `--source-lang`/`--target-lang` quedan en `install.env` y
-  `gs-transcriptor config`, pero ni el daemon ni Docker los leen aún: la UI manda el par elegido en cada sesión y el daemon
-  arranca con `source=auto`, `target=es` por defecto.
-- **La imagen Docker se publica con un release:** `gs-transcriptor start` en modo Docker hace `docker compose pull` de
+- **Audio del sistema en Docker:** el contenedor no ve PipeWire; el micrófono llega por el navegador o por la app de
+  escritorio del host.
+- **Idiomas guardados pero todavía no aplicados:** `--source-lang`/`--target-lang` quedan en `install.env`, pero ni
+  el daemon ni Docker los leen aún: la UI manda el par elegido en cada sesión y el daemon arranca con `source=auto`,
+  `target=es` por defecto.
+- **La imagen Docker se publica con un release:** el modo Docker hace `docker compose pull` de
   `ghcr.io/ancientgear/gs-dot`; la publica `.github/workflows/docker-publish.yml` al publicar un GitHub Release (tags
   `<versión>`, `latest`, `<versión>-gpu`, `latest-gpu`; también se dispara a mano con `workflow_dispatch`). Antes de
   eso el pull falla, y el paquete de GHCR tiene que hacerse público para que `pull` funcione sin login.

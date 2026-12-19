@@ -1,7 +1,7 @@
 # shellcheck shell=sh
 # Shared configuration and helpers for the gs-transcriptor CLI (T1, T5).
 
-GS_TRANSCRIPTOR_VERSION="0.2.0"
+GS_TRANSCRIPTOR_VERSION="0.3.0"
 GS_TRANSCRIPTOR_HOME="${GS_TRANSCRIPTOR_HOME:-$HOME/.local/share/gs-transcriptor}"
 GS_TRANSCRIPTOR_APP_DIR="$GS_TRANSCRIPTOR_HOME/app"
 GS_TRANSCRIPTOR_BIN_DIR="${GS_TRANSCRIPTOR_BIN_DIR:-$HOME/.local/bin}"

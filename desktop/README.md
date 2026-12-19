@@ -18,7 +18,8 @@ desktop/
 ├── lib/system-audio.js fuente virtual de audio del sistema (PipeWire, Linux)
 ├── lib/display-media.js política de audio del sistema por plataforma (macOS/Windows/Linux)
 ├── lib/store.js        settings.json y window-state.json
-├── lib/icon.js         icono del tray (PNG embebido, sin red)
+├── assets/             iconos de la app (gs-transcriptor.png 256, SVG, 512/128, tray.png 44 px)
+├── lib/icon.js         carga los iconos de assets/ (tray a 22 px; punto rosa de reserva)
 ├── lib/selftest.js     `GS_DOT_SELFTEST=1`: comprueba todo y escribe un informe
 └── test/               node --test: clave/prueba HMAC y política de permisos
 ```
