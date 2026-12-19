@@ -411,6 +411,23 @@ assert_line "$ELOG" "GS_DOT_PYTHON=$H/.local/share/gs-transcriptor/venv/bin/pyth
 assert_line "$ELOG" "GS_DOT_CONFIG_DIR=$H/.config/gs-dot" "Electron GS_DOT_CONFIG_DIR with spaces"
 pass "HOME with spaces survives daemon.env quoting and Electron env export"
 
+# --- launch retires a leftover v0.2.0 service before opening the app ---------
+# (an upgrade without --uninstall: the old unit keeps the port with a daemon
+# whose app dir is gone, and the new app rightly refuses to attach to it)
+reset_scenario
+H=$(new_home launch-legacy-unit)
+run_install "$H" >/dev/null
+run_gs "$H" --reconfigure --mode daemon --gpu off --port 4482 --engine pi --whisper-model base </dev/null >/dev/null 2>&1
+install_electron_stub "$H"
+mkdir -p "$H/.config/systemd/user"
+printf '[Unit]\nDescription=old v0.2.0\n' >"$H/.config/systemd/user/gs-transcriptor.service"
+out=$(run_gs "$H" </dev/null 2>&1) || fail "launch with a leftover v0.2.0 unit failed: $out"
+assert_file_absent "$H/.config/systemd/user/gs-transcriptor.service" "launch left the v0.2.0 systemd unit"
+assert_file_contains "$H/stub.log" "systemctl --user disable --now gs-transcriptor.service" "launch disables the v0.2.0 unit"
+assert_contains "$out" "servicio de la v0.2.0" "launch explains the retired service"
+[ -d "$H/.local/share/gs-transcriptor/venv" ] || fail "retiring the old service removed the venv"
+pass "launch retires a leftover v0.2.0 systemd unit before opening the app"
+
 # --- uninstall --purge cleans up a leftover v0.2.0 systemd unit -------------
 reset_scenario
 H=$(new_home uninstall-unit)
@@ -445,8 +462,9 @@ run_gs "$H" --reconfigure --mode daemon --gpu off --port 4481 --engine pi --whis
 install_electron_stub "$H"
 mkdir -p "$H/.config/gs-dot" "$H/.config/systemd/user"
 printf 'fail-secret\n' >"$H/.config/gs-dot/token"
-printf '[Unit]\nDescription=old v0.2.0\n' >"$H/.config/systemd/user/gs-transcriptor.service"
 run_gs "$H" </dev/null >/dev/null 2>&1 || fail "launch before remove failure failed"
+# the old unit appears after the launch (a launch retires it, see above)
+printf '[Unit]\nDescription=old v0.2.0\n' >"$H/.config/systemd/user/gs-transcriptor.service"
 UNIT="$H/.config/systemd/user/gs-transcriptor.service"
 VENV="$H/.local/share/gs-transcriptor/venv"
 for mode in disable manager; do

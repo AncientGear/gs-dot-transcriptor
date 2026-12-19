@@ -232,6 +232,20 @@ daemon_stop_pid() {
 # Called by bin/gs-transcriptor --uninstall: stop/remove a service unit or plist
 # left by v0.2.0, then remove the venv and runtime dirs created by daemon mode.
 daemon_remove() {
+	daemon_retire_legacy || return 1
+	rm -f "$DAEMON_PID_FILE" 2>/dev/null || true
+	rm -rf "$DAEMON_VENV" "$DAEMON_RUN_DIR" "$DAEMON_LOG_DIR"
+	return 0
+}
+
+# Stop and remove a v0.2.0 systemd unit / launchd agent / nohup daemon. Also run
+# on every launch: an upgrade without --uninstall leaves the old service holding
+# the port with a daemon whose app dir was replaced. Keeps the venv.
+daemon_retire_legacy() {
+	if [ ! -f "$DAEMON_UNIT_FILE" ] && [ ! -f "$DAEMON_PLIST_FILE" ] && [ ! -f "$DAEMON_PID_FILE" ]; then
+		return 0
+	fi
+	daemon_legacy_found=1
 	daemon_remove_os=$(uname -s)
 	case "$daemon_remove_os" in
 		Linux)
@@ -254,7 +268,8 @@ daemon_remove() {
 			;;
 	esac
 	daemon_stop_pid >/dev/null 2>&1 || true
-	rm -f "$DAEMON_PID_FILE" 2>/dev/null || true
-	rm -rf "$DAEMON_VENV" "$DAEMON_RUN_DIR" "$DAEMON_LOG_DIR"
+	if [ "$daemon_legacy_found" = 1 ]; then
+		printf 'gs-transcriptor: detuve y quité el servicio de la v0.2.0 (ahora la app arranca y detiene el daemon)\n' >&2
+	fi
 	return 0
 }

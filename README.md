@@ -120,8 +120,9 @@ en el error.
 > **Actualizar desde v0.2.0:** los subcomandos `gs-transcriptor setup`, `start`, `stop`, `status`, `logs` y `config`
 > fueron eliminados (ahora fallan con código 2 y el uso nuevo). Ya no se genera servicio systemd/launchd: el daemon lo
 > arranca Electron con el venv y se detiene al cerrar la app. Para actualizar, volvé a correr la línea de instalación
-> (actualiza en el lugar y conserva tu configuración); `--uninstall` limpia una unidad systemd o plist v0.2.0 que
-> haya quedado.
+> (actualiza en el lugar y conserva tu configuración). El primer `gs-transcriptor` después de actualizar detiene y quita
+> el servicio systemd/launchd de la v0.2.0 si quedó (si no, seguiría ocupando el puerto con el daemon viejo y la app se
+> negaría a conectarse); `--uninstall` también lo limpia.
 
 ### Abrir la UI
 
