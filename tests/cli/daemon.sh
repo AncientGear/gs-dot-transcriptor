@@ -427,6 +427,12 @@ assert_file_contains "$H/stub.log" "systemctl --user disable --now gs-transcript
 assert_contains "$out" "servicio de la v0.2.0" "launch explains the retired service"
 [ -d "$H/.local/share/gs-transcriptor/venv" ] || fail "retiring the old service removed the venv"
 pass "launch retires a leftover v0.2.0 systemd unit before opening the app"
+mkdir -p "$H/.local/share/gs-transcriptor/run"; printf '999999\n' >"$H/.local/share/gs-transcriptor/run/daemon.pid"
+run_gs "$H" </dev/null >/dev/null 2>&1 || fail "launch with a v0.2.0 pid file failed"
+assert_file_absent "$H/.local/share/gs-transcriptor/run/daemon.pid" "launch left the v0.2.0 pid file"
+out=$(run_gs "$H" </dev/null 2>&1) || fail "launch after retiring failed: $out"
+assert_not_contains "$out" "servicio de la v0.2.0" "a retired service is not reported again"
+pass "launch removes a v0.2.0 pid file once"
 
 # --- uninstall --purge cleans up a leftover v0.2.0 systemd unit -------------
 reset_scenario
@@ -437,8 +443,8 @@ install_electron_stub "$H"
 SECRET="unit-secret-token"
 mkdir -p "$H/.config/gs-dot" "$H/.config/systemd/user"
 printf '%s\n' "$SECRET" >"$H/.config/gs-dot/token"
-printf '[Unit]\nDescription=old v0.2.0\n' >"$H/.config/systemd/user/gs-transcriptor.service"
 run_gs "$H" </dev/null >/dev/null 2>&1 || fail "launch before uninstall failed"
+printf '[Unit]\nDescription=old v0.2.0\n' >"$H/.config/systemd/user/gs-transcriptor.service"
 UNIT="$H/.config/systemd/user/gs-transcriptor.service"
 if ! out=$(run_gs "$H" --uninstall --purge 2>&1); then
 	fail "--uninstall --purge with leftover unit exited non-zero: $out"
@@ -452,6 +458,7 @@ assert_file_contains "$H/stub.log" "systemctl --user daemon-reload" "uninstall r
 assert_contains "$out" "clave de acceso" "uninstall mentions the access key"
 assert_contains "$out" "desinstalado" "uninstall output"
 assert_not_contains "$out" "$SECRET" "uninstall output"
+assert_not_contains "$out" "servicio de la v0.2.0" "uninstall has no launch notice"
 pass "uninstall --purge removes a leftover v0.2.0 systemd unit and everything else"
 
 # --- uninstall fails cleanly and keeps files when the old unit cannot stop ---

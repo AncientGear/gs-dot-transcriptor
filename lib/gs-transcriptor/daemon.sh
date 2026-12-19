@@ -268,7 +268,8 @@ daemon_retire_legacy() {
 			;;
 	esac
 	daemon_stop_pid >/dev/null 2>&1 || true
-	if [ "$daemon_legacy_found" = 1 ]; then
+	rm -f "$DAEMON_PID_FILE" 2>/dev/null || true
+	if [ "$daemon_legacy_found" = 1 ] && [ "${1:-}" = notify ]; then
 		printf 'gs-transcriptor: detuve y quité el servicio de la v0.2.0 (ahora la app arranca y detiene el daemon)\n' >&2
 	fi
 	return 0

@@ -418,7 +418,7 @@ launch_docker() {
 
 launch_mode() {
 	launch_require_electron
-	daemon_retire_legacy || exit 1
+	daemon_retire_legacy notify || exit 1
 	case "${MODE:-}" in
 		daemon) launch_daemon ;;
 		docker) launch_docker ;;
