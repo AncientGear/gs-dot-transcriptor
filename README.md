@@ -1,5 +1,7 @@
 # GS Dot · Transcriptor
 
+![Arquitectura de GS Transcriptor](docs/architecture.png)
+
 Un asistente que **escucha** (el audio del sistema o tu micrófono), **transcribe en tiempo real** lo que oyes y lo **traduce en vivo** entre inglés y español. Aparece como un panel flotante encima de lo que estés haciendo, igual que [Gentle Dot](https://github.com/Gentleman-Programming/gentle-dot): `Ctrl+Alt+Space` lo abre y lo esconde, y adentro tiene ▶ / ❚❚ / ■.
 
 Sigue la misma idea que Gentle Dot: un daemon levanta el motor del agente (**Gentle Shell / Pi en modo RPC**) como proceso hijo y lo expone a la UI por WebSocket. El daemon corre **en tu máquina**, con tu propio home de Gentle Shell, así que traduce con cualquier modelo que uses en la terminal, **`claude-bridge` incluido**. El modelo se elige desde los ajustes del dot (⚙) y las cuentas del motor se pueden iniciar desde ahí mismo (**Cuentas**).
