@@ -43,7 +43,7 @@ and the recent conversation as context. Builds on main @ 6275e4a.
 | :-- | :-- | :-- | :-- |
 | T1 | S3, S4, S5, S7 | writer: backend (session assist worker, prompt + JSON parsing, settings), tests | f1dc514 |
 | T2 | S3, S6, S7 | writer, parallel with T1 on the S3 protocol: web UI (third column, settings area, force button) | ac87549 |
-| T4 | S8, S7 | writer: second engine for assist + assistModel setting + UI selector, tests | pending (parent commit) |
+| T4 | S8, S7 | writer: second engine for assist + assistModel setting + UI selector, tests | 6e53bfa |
 | T3 | S1–S7 | inline: README, live check, review, push | — |
 
 ## Log
