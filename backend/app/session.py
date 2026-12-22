@@ -38,6 +38,13 @@ Design notes
   translation is running are coalesced into ONE follow-up request whose
   ``translation``/``translation_delta`` messages carry every line id (``ids``),
   so latency stays bounded instead of queueing.
+* Interview assist (S3/S4) is opt-in per session (``config`` with
+  ``interview: true``). Final segments are queued to one assist worker that
+  coalesces lines the same way; forced ``assist`` messages reuse the stored final
+  text by id. Assist and translation share the single Pi/gentle-shell engine:
+  its run lock serialises them one at a time in the order it grants them, and
+  coalescing means at most one assist follow-up can be waiting behind a
+  translation.
 """
 
 from __future__ import annotations
@@ -52,6 +59,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .assist import build_assist_prompt, parse_assist_reply
 from .config import SUPPORTED_LANGS, Settings
 from .segmenter import SAMPLE_RATE, AudioHistory, EnergyVAD
 from .streaming import Line, LineBuilder, LocalAgreement, Word, pick_text, synth_words
@@ -66,6 +74,7 @@ Status = Callable[[], str]
 
 IDLE, LISTENING, PAUSED, STOPPING = "idle", "listening", "paused", "stopping"
 CONTEXT_LINES = 2  # committed lines sent to the translator as context
+ASSIST_CONTEXT_LINES = 6  # recent lines sent to the interview assistant as context
 PASS = "pass"
 FLUSH = "flush"
 MIN_PASS_AUDIO_S = 0.2  # never send a shorter window to the model
@@ -96,6 +105,13 @@ class _Line:
     target_lang: str
 
 
+@dataclass
+class _AssistJob:
+    id: int
+    text: str
+    forced: bool = False
+
+
 class ListeningSession:
     def __init__(
         self,
@@ -105,6 +121,8 @@ class ListeningSession:
         translator: Translator,
         send: Send,
         stt_status: Status = lambda: "ready",
+        profile: str = "",
+        answer_lang: str = "es",
     ) -> None:
         self._settings = settings
         self._stt = stt
@@ -114,6 +132,9 @@ class ListeningSession:
         self.state = IDLE
         self.target_lang = "es"
         self.source_lang: str | None = None  # None = auto-detect
+        self.interview = False
+        self.answer_lang = answer_lang if answer_lang in SUPPORTED_LANGS else "es"
+        self._profile = profile or ""
         self._agreement = LocalAgreement(max_window_s=settings.max_window_s)
         self._vad = EnergyVAD(min_silence_ms=settings.min_silence_ms)
         self._lines = LineBuilder()
@@ -130,10 +151,14 @@ class ListeningSession:
         self._final_q: asyncio.Queue[_FinalJob] = asyncio.Queue()
         self._tr_q: asyncio.Queue[_Line] = asyncio.Queue()
         self._history: deque[str] = deque(maxlen=CONTEXT_LINES)
+        self._assist_q: asyncio.Queue[_AssistJob] = asyncio.Queue()
+        self._assist_history: deque[str] = deque(maxlen=ASSIST_CONTEXT_LINES)
+        self._line_text: dict[int, str] = {}
         self._workers = [
             asyncio.create_task(self._stt_worker()),
             asyncio.create_task(self._final_worker()),
             asyncio.create_task(self._translate_worker()),
+            asyncio.create_task(self._assist_worker()),
         ]
 
     # -- control messages -------------------------------------------------
@@ -142,6 +167,7 @@ class ListeningSession:
         kind = msg.get("type")
         if kind == "start":
             self._apply_langs(msg)
+            self._apply_interview(msg)
             if not await self._stt_ready():
                 return
             if self.state in (IDLE, STOPPING):
@@ -161,7 +187,18 @@ class ListeningSession:
             await self.stop()
         elif kind == "config":
             self._apply_langs(msg)
-            await self._send({"type": "config", "targetLang": self.target_lang, "sourceLang": self.source_lang or "auto"})
+            self._apply_interview(msg)
+            await self._send(
+                {
+                    "type": "config",
+                    "targetLang": self.target_lang,
+                    "sourceLang": self.source_lang or "auto",
+                    "interview": self.interview,
+                    "answerLang": self.answer_lang,
+                }
+            )
+        elif kind == "assist":
+            await self._force_assist(msg)
         elif kind == "ping":
             await self._send({"type": "pong"})
         else:
@@ -184,6 +221,38 @@ class ListeningSession:
             source = msg.get("sourceLang")
             self.source_lang = source if source in SUPPORTED_LANGS else None
 
+    def _apply_interview(self, msg: dict) -> None:
+        if "interview" in msg and isinstance(msg.get("interview"), bool):
+            self.interview = msg["interview"]
+        answer_lang = msg.get("answerLang")
+        if isinstance(answer_lang, str) and answer_lang in SUPPORTED_LANGS:
+            self.answer_lang = answer_lang
+
+    async def _force_assist(self, msg: dict) -> None:
+        line_id = msg.get("id")
+        if not isinstance(line_id, int) or isinstance(line_id, bool):
+            await self._send(
+                {"type": "error", "scope": "assist", "id": line_id, "message": "assist needs a segment id"}
+            )
+            return
+        if not self.interview:
+            await self._send(
+                {"type": "error", "scope": "assist", "id": line_id, "message": "interview mode is off"}
+            )
+            return
+        text = self._line_text.get(line_id)
+        if text is None:
+            await self._send(
+                {
+                    "type": "error",
+                    "scope": "assist",
+                    "id": line_id,
+                    "message": f"unknown segment id: {line_id}",
+                }
+            )
+            return
+        self._assist_q.put_nowait(_AssistJob(id=line_id, text=text, forced=True))
+
     async def stop(self) -> None:
         if self.state in (IDLE, STOPPING):
             return
@@ -192,6 +261,7 @@ class ListeningSession:
         # Every closed line gets its final pass, then its translation, before idle.
         await self._final_q.join()
         await self._tr_q.join()
+        await self._assist_q.join()
         self._reset_stream()
         await self._set_state(IDLE)
 
@@ -203,7 +273,7 @@ class ListeningSession:
                 await worker
         # Workers are gone: an item still queued would keep a stop()/pause()
         # awaiting its join() forever, so mark every one of them done.
-        for queue in (self._stt_q, self._final_q, self._tr_q):
+        for queue in (self._stt_q, self._final_q, self._tr_q, self._assist_q):
             while not queue.empty():
                 queue.get_nowait()
                 queue.task_done()
@@ -503,6 +573,7 @@ class ListeningSession:
         )
 
     async def _emit_line(self, line: Line, text: str) -> None:
+        self._line_text[line.id] = text
         await self._send(
             {
                 "type": "segment",
@@ -523,6 +594,8 @@ class ListeningSession:
                 target_lang=self.target_lang,
             )
         )
+        if self.interview:
+            self._assist_q.put_nowait(_AssistJob(id=line.id, text=text))
 
     async def _emit_partial(self, tail: str, lang: str | None) -> None:
         if not tail and not self._lines.text:
@@ -599,6 +672,80 @@ class ListeningSession:
         await self._send(
             {"type": "translation", "ids": ids, "id": ids[-1], "text": translated, "targetLang": target}
         )
+
+    # -- interview assist worker (S3/S4) ----------------------------------
+
+    async def _assist_worker(self) -> None:
+        while True:
+            jobs = [await self._assist_q.get()]
+            # Same coalescing rule as translation: lines that arrived while the
+            # engine was busy travel together in one follow-up request.
+            while not self._assist_q.empty():
+                jobs.append(self._assist_q.get_nowait())
+            # A forced click on a line that was still waiting merges into that
+            # line's job (forced wins) instead of processing the same id twice.
+            group: list[_AssistJob] = []
+            index: dict[int, int] = {}
+            for job in jobs:
+                if job.id in index:
+                    current = group[index[job.id]]
+                    group[index[job.id]] = _AssistJob(
+                        id=current.id, text=current.text, forced=current.forced or job.forced
+                    )
+                else:
+                    index[job.id] = len(group)
+                    group.append(job)
+            try:
+                await self._assist(group)
+            finally:
+                for _ in jobs:
+                    self._assist_q.task_done()
+
+    async def _assist(self, group: list[_AssistJob]) -> None:
+        for job in group:
+            await self._send({"type": "assist_pending", "id": job.id})
+        lang = self.answer_lang
+        context = list(self._assist_history)
+        self._assist_history.extend(job.text for job in group)
+        text = "\n".join(job.text for job in group)
+        forced = any(job.forced for job in group)
+        prompt = build_assist_prompt(
+            profile=self._profile,
+            context=context,
+            text=text,
+            answer_lang=lang,
+            forced=forced,
+        )
+        try:
+            raw = await self._translator.complete(prompt)
+        except Exception as exc:
+            log.warning("assist failed: %s", exc)
+            for job in group:
+                await self._safe_send({"type": "error", "scope": "assist", "id": job.id, "message": str(exc)})
+            return
+        try:
+            reply = parse_assist_reply(raw)
+        except ValueError as exc:
+            log.warning("assist reply rejected: %s", exc)
+            for job in group:
+                await self._safe_send({"type": "error", "scope": "assist", "id": job.id, "message": str(exc)})
+            return
+        for job in group:
+            if not reply.is_question and not job.forced:
+                await self._send({"type": "assist_skip", "id": job.id})
+                continue
+            question = reply.question.strip() or job.text
+            await self._send(
+                {
+                    "type": "assist",
+                    "id": job.id,
+                    "question": question,
+                    "points": list(reply.points),
+                    "answer": reply.answer,
+                    "lang": lang,
+                    "forced": job.forced,
+                }
+            )
 
     # -- helpers ----------------------------------------------------------
 

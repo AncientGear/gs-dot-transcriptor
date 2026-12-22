@@ -121,3 +121,9 @@ async def test_missing_command_is_a_clear_error():
     t = PiRpcTranslator(command=["definitely-not-a-real-binary-xyz"])
     with pytest.raises(TranslationError, match="not found"):
         await t.start()
+
+
+async def test_generic_completion_uses_the_same_engine_without_breaking_translation(translator):
+    out = await translator.complete("assist prompt")
+    assert out == '{"is_question": true, "question": "Q?", "points": ["a", "b", "c"], "answer": "A"}'
+    assert await translator.translate("hola", target_lang="en", source_lang="es", context=[]) == "HOLA"

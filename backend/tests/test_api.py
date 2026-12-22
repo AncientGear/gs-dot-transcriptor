@@ -1,5 +1,7 @@
 """Settings and model API: validation, persistence, and the WS broadcast."""
 
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -142,18 +144,21 @@ def test_models_lists_every_engine_model(client):
     assert data["current"]["id"] == "alpha"
 
 
+DEFAULT_SETTINGS = {"translatorModel": None, "profile": "", "answerLang": "es"}
+
+
 def test_settings_start_empty(client, store_path):
-    assert client.get("/api/settings").json() == {"translatorModel": None}
+    assert client.get("/api/settings").json() == DEFAULT_SETTINGS
     assert not store_path.exists()
 
 
 def test_put_applies_the_model_and_persists_it(client, engines, store_path):
     resp = client.put("/api/settings", json={"translatorModel": "fake/beta"})
     assert resp.status_code == 200
-    assert resp.json() == {"translatorModel": "fake/beta"}
+    assert resp.json() == {**DEFAULT_SETTINGS, "translatorModel": "fake/beta"}
     assert engines.translator.set_calls == ["fake/beta"]
     assert engines.translator.current["id"] == "beta"
-    assert client.get("/api/settings").json() == {"translatorModel": "fake/beta"}
+    assert client.get("/api/settings").json() == {**DEFAULT_SETTINGS, "translatorModel": "fake/beta"}
     assert store_path.exists()
     assert client.get("/api/status").json()["translator"]["model"]["id"] == "beta"
 
@@ -162,7 +167,7 @@ def test_put_unknown_model_is_rejected_and_nothing_stored(client, engines, store
     resp = client.put("/api/settings", json={"translatorModel": "fake/nope"})
     assert resp.status_code == 400
     assert "fake/nope" in resp.json()["error"]
-    assert client.get("/api/settings").json() == {"translatorModel": None}
+    assert client.get("/api/settings").json() == DEFAULT_SETTINGS
     assert not store_path.exists()
     assert engines.translator.set_calls == []
 
@@ -171,7 +176,7 @@ def test_put_unknown_key_is_rejected_and_nothing_stored(client, store_path):
     resp = client.put("/api/settings", json={"translatorModel": "fake/beta", "nope": True})
     assert resp.status_code == 400
     assert "nope" in resp.json()["error"]
-    assert client.get("/api/settings").json() == {"translatorModel": None}
+    assert client.get("/api/settings").json() == DEFAULT_SETTINGS
     assert not store_path.exists()
 
 
@@ -179,7 +184,7 @@ def test_put_null_returns_to_the_engine_default(client, engines):
     client.put("/api/settings", json={"translatorModel": "fake/beta"})
     resp = client.put("/api/settings", json={"translatorModel": None})
     assert resp.status_code == 200
-    assert resp.json() == {"translatorModel": None}
+    assert resp.json() == DEFAULT_SETTINGS
     assert engines.translator.set_calls[-1] == "default"
 
 
@@ -191,7 +196,60 @@ def test_hello_carries_the_current_model_and_settings_changes_are_broadcast(clie
         assert hello["translator"]["model"]["id"] == "alpha"
 
         assert client.put("/api/settings", json={"translatorModel": "fake/beta"}).status_code == 200
-        assert ws.receive_json() == {"type": "settings", "translatorModel": "fake/beta"}
+        assert ws.receive_json() == {
+            "type": "settings",
+            **DEFAULT_SETTINGS,
+            "translatorModel": "fake/beta",
+        }
+
+
+def test_put_persists_profile_and_answer_lang(client, store_path):
+    resp = client.put("/api/settings", json={"profile": "CV breve", "answerLang": "en"})
+    assert resp.status_code == 200
+    assert resp.json()["profile"] == "CV breve"
+    assert resp.json()["answerLang"] == "en"
+    assert client.get("/api/settings").json()["profile"] == "CV breve"
+    assert client.get("/api/settings").json()["answerLang"] == "en"
+    saved = json.loads(store_path.read_text())
+    assert saved["profile"] == "CV breve" and saved["answerLang"] == "en"
+
+
+def test_profile_over_the_limit_is_rejected_and_nothing_stored(client, store_path):
+    assert client.put("/api/settings", json={"profile": "x" * 20_000}).status_code == 200
+    before = store_path.read_bytes()
+    resp = client.put("/api/settings", json={"profile": "y" * 20_001})
+    assert resp.status_code == 400
+    assert "20000" in resp.json()["error"]
+    assert client.get("/api/settings").json()["profile"] == "x" * 20_000
+    assert store_path.read_bytes() == before
+
+
+def test_profile_is_never_logged(client, caplog):
+    secret = "SECRETO-PERFIL-UNICO"
+    with caplog.at_level("DEBUG"):
+        assert client.put("/api/settings", json={"profile": secret}).status_code == 200
+        assert client.get("/api/settings").status_code == 200
+    assert secret not in caplog.text
+
+
+def test_put_invalid_answer_lang_is_rejected_and_nothing_stored(client, store_path):
+    resp = client.put("/api/settings", json={"answerLang": "fr"})
+    assert resp.status_code == 400
+    assert "answerLang" in resp.json()["error"]
+    assert client.get("/api/settings").json()["answerLang"] == "es"
+    assert not store_path.exists()
+
+
+def test_saved_answer_lang_is_applied_to_new_sessions(client, token):
+    assert client.put("/api/settings", json={"answerLang": "en"}).status_code == 200
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "hello", "token": token})
+        assert ws.receive_json()["type"] == "hello"
+        ws.send_json({"type": "config"})
+        reply = ws.receive_json()
+        assert reply["type"] == "config"
+        assert reply["answerLang"] == "en"
+        assert reply["interview"] is False
 
 
 def test_a_message_whose_type_is_not_a_string_does_not_close_the_socket(client, token):

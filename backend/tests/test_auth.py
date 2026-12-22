@@ -351,12 +351,20 @@ def test_health_stays_open_and_reveals_nothing(client):
 def test_settings_put_needs_the_key_and_is_unchanged_with_it(client, token, token_path):
     refused = client.put("/api/settings", json={"translatorModel": "fake/alpha"})
     assert refused.status_code == 401
-    assert client.get("/api/settings", headers=bearer(token)).json() == {"translatorModel": None}
+    assert client.get("/api/settings", headers=bearer(token)).json() == {
+        "translatorModel": None,
+        "profile": "",
+        "answerLang": "es",
+    }
 
     saved = client.put("/api/settings", json={"translatorModel": "fake/alpha"}, headers=bearer(token))
     assert saved.status_code == 200
-    assert saved.json() == {"translatorModel": "fake/alpha"}
-    assert client.get("/api/settings", headers=bearer(token)).json() == {"translatorModel": "fake/alpha"}
+    assert saved.json() == {"translatorModel": "fake/alpha", "profile": "", "answerLang": "es"}
+    assert client.get("/api/settings", headers=bearer(token)).json() == {
+        "translatorModel": "fake/alpha",
+        "profile": "",
+        "answerLang": "es",
+    }
 
 
 def test_api_rejects_a_foreign_origin_even_with_the_key(client, token):

@@ -21,10 +21,36 @@ import tempfile
 import time
 from pathlib import Path
 
+from .config import SUPPORTED_LANGS
+
 log = logging.getLogger(__name__)
 
 MODEL_KEY = "translatorModel"
-ALLOWED_KEYS = frozenset({MODEL_KEY})
+PROFILE_KEY = "profile"
+ANSWER_LANG_KEY = "answerLang"
+MAX_PROFILE_CHARS = 20_000
+ALLOWED_KEYS = frozenset({MODEL_KEY, PROFILE_KEY, ANSWER_LANG_KEY})
+
+
+def validate_changes(changes: dict) -> None:
+    """Reject unknown keys or invalid values; never logs the profile text."""
+    if not isinstance(changes, dict):
+        raise ValueError("settings must be a JSON object")
+    unknown = sorted(set(changes) - ALLOWED_KEYS)
+    if unknown:
+        raise ValueError(f"unknown setting(s): {', '.join(unknown)}")
+    for key, value in changes.items():
+        if key == MODEL_KEY:
+            if value is not None and not (isinstance(value, str) and value.strip()):
+                raise ValueError("translatorModel must be 'provider/id' or null")
+        elif key == PROFILE_KEY:
+            if not isinstance(value, str):
+                raise ValueError("profile must be a string")
+            if len(value) > MAX_PROFILE_CHARS:
+                raise ValueError(f"profile must be at most {MAX_PROFILE_CHARS} characters")
+        elif key == ANSWER_LANG_KEY:
+            if not isinstance(value, str) or value not in SUPPORTED_LANGS:
+                raise ValueError(f"answerLang must be one of: {', '.join(SUPPORTED_LANGS)}")
 
 
 def config_dir() -> Path:
@@ -37,11 +63,11 @@ def config_dir() -> Path:
 
 
 class SettingsStore:
-    """Small JSON document with one known key: ``translatorModel``."""
+    """Small JSON document with the model choice, interview profile and answer language."""
 
     def __init__(self, path: Path | str | None = None) -> None:
         self.path = Path(path) if path is not None else config_dir() / "settings.json"
-        self._data: dict = {MODEL_KEY: None}
+        self._data: dict = {MODEL_KEY: None, PROFILE_KEY: "", ANSWER_LANG_KEY: "es"}
         self._load()
 
     # -- reads ------------------------------------------------------------
@@ -50,6 +76,14 @@ class SettingsStore:
     def translator_model(self) -> str | None:
         return self._data.get(MODEL_KEY)
 
+    @property
+    def profile(self) -> str:
+        return self._data.get(PROFILE_KEY) or ""
+
+    @property
+    def answer_lang(self) -> str:
+        return self._data.get(ANSWER_LANG_KEY) or "es"
+
     def as_dict(self) -> dict:
         return {key: self._data.get(key) for key in sorted(ALLOWED_KEYS)}
 
@@ -57,16 +91,9 @@ class SettingsStore:
 
     def update(self, changes: dict) -> dict:
         """Validate, persist, then apply in memory (an unknown key writes nothing)."""
-        if not isinstance(changes, dict):
-            raise ValueError("settings must be a JSON object")
-        unknown = sorted(set(changes) - ALLOWED_KEYS)
-        if unknown:
-            raise ValueError(f"unknown setting(s): {', '.join(unknown)}")
+        validate_changes(changes)
         data = dict(self._data)
-        for key, value in changes.items():
-            if key == MODEL_KEY and value is not None and not (isinstance(value, str) and value.strip()):
-                raise ValueError("translatorModel must be 'provider/id' or null")
-            data[key] = value
+        data.update(changes)
         self._write(data)  # a failed write must leave both the file and memory untouched
         self._data = data
         return self.as_dict()
@@ -93,6 +120,16 @@ class SettingsStore:
             self._data[MODEL_KEY] = value
         elif MODEL_KEY in parsed:
             log.warning("ignoring invalid translatorModel in %s", self.path)
+        profile = parsed.get(PROFILE_KEY)
+        if isinstance(profile, str) and len(profile) <= MAX_PROFILE_CHARS:
+            self._data[PROFILE_KEY] = profile
+        elif PROFILE_KEY in parsed:
+            log.warning("ignoring invalid profile in %s", self.path)  # never log its content
+        answer_lang = parsed.get(ANSWER_LANG_KEY)
+        if isinstance(answer_lang, str) and answer_lang in SUPPORTED_LANGS:
+            self._data[ANSWER_LANG_KEY] = answer_lang
+        elif ANSWER_LANG_KEY in parsed:
+            log.warning("ignoring invalid answerLang in %s", self.path)
 
     def _set_aside(self, raw: str) -> None:
         stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())

@@ -207,7 +207,7 @@ class PiRpcTranslator:
             await self.close()
             await self.start()
 
-    # -- translation ------------------------------------------------------
+    # -- translation / generic completion ---------------------------------
 
     async def translate(
         self,
@@ -220,20 +220,34 @@ class PiRpcTranslator:
     ) -> str:
         if not text.strip():
             return ""
+        prompt = build_prompt(text, target_lang=target_lang, source_lang=source_lang, context=context)
+        return await self._run_engine(prompt, on_delta=on_delta, timeout_label="translation")
+
+    async def complete(self, prompt: str) -> str:
+        """One generic completion through the same engine and lock as translation (S4).
+
+        Both requests serialise on ``_run_lock``; the engine handles them one at a
+        time in the order the lock grants them. Assist coalesces queued lines, so
+        at most one assist call can wait behind a translation.
+        """
+        if not prompt.strip():
+            return ""
+        return await self._run_engine(prompt, on_delta=None, timeout_label="completion")
+
+    async def _run_engine(self, prompt: str, *, on_delta: OnDelta | None, timeout_label: str) -> str:
         async with self._run_lock:
             await self._ensure_running()
             if self._since_reset >= self._reset_every:
                 # --no-session still accumulates turns in memory; start fresh so cost stays flat.
                 await self._command_rpc({"type": "new_session"})
                 self._since_reset = 0
-            prompt = build_prompt(text, target_lang=target_lang, source_lang=source_lang, context=context)
             try:
                 result = await asyncio.wait_for(self._run_prompt(prompt, on_delta), timeout=self._timeout_s)
             except asyncio.TimeoutError as exc:
                 with contextlib.suppress(Exception):
                     await self._command_rpc({"type": "abort"}, timeout=5)
                 await self._drain_until_settled(timeout=5)
-                raise TranslationError("translation timed out") from exc
+                raise TranslationError(f"{timeout_label} timed out") from exc
             self._since_reset += 1
             return result.strip()
 

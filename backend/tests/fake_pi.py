@@ -127,7 +127,8 @@ for raw in sys.stdin:
             emit({"type": "agent_settled"})
     elif kind == "prompt":
         emit({"id": rid, "type": "response", "command": kind, "success": True, "data": {"disposition": "started"}})
-        text = re.search(r"<translate>\n(.*)\n</translate>", cmd["message"], re.S).group(1)
+        match = re.search(r"<translate>\n(.*)\n</translate>", cmd["message"], re.S)
+        text = match.group(1) if match else None
         if text == "CRASH":
             sys.exit(3)
         if text == "SLOW":
@@ -136,7 +137,11 @@ for raw in sys.stdin:
         if text == "FAIL":
             emit({"type": "message_end", "message": {"role": "assistant", "stopReason": "error", "errorMessage": "quota exceeded"}})
         else:
-            out = text.upper()
+            out = (
+                text.upper()
+                if text is not None
+                else '{"is_question": true, "question": "Q?", "points": ["a", "b", "c"], "answer": "A"}'
+            )
             half = len(out) // 2
             for delta in (out[:half], out[half:]):
                 emit({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": delta}})

@@ -57,9 +57,12 @@ class ScriptedSTT:
 class FakeTranslator:
     name = "fake"
 
-    def __init__(self, delay=0.0):
+    def __init__(self, delay=0.0, *, complete_delay=0.0, complete_replies=None):
         self.delay = delay
+        self.complete_delay = complete_delay
+        self.complete_replies = list(complete_replies or [])
         self.calls = []
+        self.complete_calls = []
 
     async def start(self):
         pass
@@ -75,6 +78,14 @@ class FakeTranslator:
             await on_delta("tr:")
         return f"tr:{text}:{target_lang}"
 
+    async def complete(self, prompt):
+        self.complete_calls.append(prompt)
+        if self.complete_delay:
+            await asyncio.sleep(self.complete_delay)
+        if self.complete_replies:
+            return self.complete_replies.pop(0)
+        return '{"is_question": true, "question": "Q?", "points": ["a", "b", "c"], "answer": "A"}'
+
 
 def tone(seconds: float) -> bytes:
     t = np.arange(int(seconds * SAMPLE_RATE)) / SAMPLE_RATE
@@ -87,7 +98,15 @@ async def until(predicate, timeout: float = 3.0) -> None:
             await asyncio.sleep(0.005)
 
 
-def make_session(*, stt=None, translator=None, stt_status=lambda: "ready", settings=None):
+def make_session(
+    *,
+    stt=None,
+    translator=None,
+    stt_status=lambda: "ready",
+    settings=None,
+    profile="",
+    answer_lang="es",
+):
     sent = []
 
     async def send(msg):
@@ -101,6 +120,8 @@ def make_session(*, stt=None, translator=None, stt_status=lambda: "ready", setti
         translator=tr,
         send=send,
         stt_status=stt_status,
+        profile=profile,
+        answer_lang=answer_lang,
     )
     return session, sent, tr
 
@@ -774,3 +795,236 @@ async def test_close_with_queued_final_jobs_never_leaves_stop_hanging():
                 await stopping
     stt.gate.set()
 
+
+
+# -- interview assist (S3/S4) -------------------------------------------------
+
+
+async def test_a_question_produces_assist_with_points_answer_and_lang():
+    stt = ScriptedSTT(
+        [
+            [("What", 0.0, 0.3), ("now?", 0.3, 0.6)],
+            [("What", 0.0, 0.3), ("now?", 0.3, 0.6)],
+        ]
+    )
+    reply = (
+        "```json\n"
+        '{"is_question": true, "question": "What now?", '
+        '"points": ["one", "two", "three"], "answer": "Do the thing."}\n'
+        "```"
+    )
+    tr = FakeTranslator(complete_replies=[reply])
+    session, sent, _ = make_session(stt=stt, translator=tr, profile="Ingeniero con 10 años", answer_lang="en")
+    await session.handle_control(
+        {"type": "config", "targetLang": "es", "sourceLang": "en", "interview": True, "answerLang": "en"}
+    )
+    await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
+    for expected in (1, 2):
+        session.handle_audio(tone(1.2))
+        await until(lambda: stt.passes == expected)
+    await until(lambda: of_type(sent, "assist"))
+    await session.stop()
+    await session.close()
+
+    assert of_type(sent, "assist_pending") == [{"type": "assist_pending", "id": 1}]
+    assist = of_type(sent, "assist")[0]
+    assert assist == {
+        "type": "assist",
+        "id": 1,
+        "question": "What now?",
+        "points": ["one", "two", "three"],
+        "answer": "Do the thing.",
+        "lang": "en",
+        "forced": False,
+    }
+    assert len(tr.complete_calls) == 1
+    prompt = tr.complete_calls[0]
+    assert "Ingeniero con 10 años" in prompt
+    assert "What now?" in prompt
+    assert "English" in prompt
+    kinds = [m["type"] for m in sent]
+    assert kinds.index("assist_pending") < kinds.index("assist")
+
+
+async def test_a_non_question_produces_assist_skip():
+    stt = ScriptedSTT(
+        [
+            [("I", 0.0, 0.2), ("see.", 0.2, 0.4)],
+            [("I", 0.0, 0.2), ("see.", 0.2, 0.4)],
+        ]
+    )
+    tr = FakeTranslator(complete_replies=['{"is_question": false, "question": "", "points": [], "answer": ""}'])
+    session, sent, _ = make_session(stt=stt, translator=tr)
+    await session.handle_control({"type": "config", "interview": True})
+    await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
+    for expected in (1, 2):
+        session.handle_audio(tone(1.2))
+        await until(lambda: stt.passes == expected)
+    await until(lambda: of_type(sent, "assist_skip"))
+    await session.stop()
+    await session.close()
+
+    assert of_type(sent, "assist") == []
+    assert of_type(sent, "assist_skip") == [{"type": "assist_skip", "id": 1}]
+    assert len(tr.complete_calls) == 1
+
+
+async def test_assist_coalesces_lines_that_arrive_during_a_slow_call():
+    stt = ScriptedSTT(
+        [
+            [("Uno.", 0.0, 0.4)],
+            [("Uno.", 0.0, 0.4), ("Dos.", 0.4, 0.8)],
+            [("Dos.", 0.0, 0.4), ("Tres.", 0.4, 0.8)],
+            [("Tres.", 0.0, 0.4)],
+        ]
+    )
+    tr = FakeTranslator(
+        complete_delay=0.4,
+        complete_replies=[
+            '{"is_question": true, "question": "Uno?", "points": ["a", "b", "c"], "answer": "A"}',
+            '{"is_question": false, "question": "", "points": [], "answer": ""}',
+        ],
+    )
+    session, sent, _ = make_session(stt=stt, translator=tr)
+    await session.handle_control({"type": "config", "interview": True})
+    await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
+    for expected in (1, 2, 3, 4):
+        session.handle_audio(tone(1.2))
+        await until(lambda: stt.passes == expected)
+    await until(lambda: len(of_type(sent, "segment")) == 3)
+    await session.stop()
+    await session.close()
+
+    assert len(tr.complete_calls) == 2
+    assert "Uno." in tr.complete_calls[0]
+    assert "Dos." in tr.complete_calls[1] and "Tres." in tr.complete_calls[1]
+    assert "Uno." in tr.complete_calls[1]  # the previous line is conversation context
+    assert [m["id"] for m in of_type(sent, "assist")] == [1]
+    assert [m["id"] for m in of_type(sent, "assist_skip")] == [2, 3]
+
+
+async def test_forced_assist_works_even_when_not_a_question_and_unknown_id_errors():
+    stt = ScriptedSTT(
+        [
+            [("Afirmación.", 0.0, 0.5)],
+            [("Afirmación.", 0.0, 0.5)],
+        ]
+    )
+    non_question = '{"is_question": false, "question": "", "points": [], "answer": ""}'
+    forced_reply = (
+        '{"is_question": false, "question": "Ayúdame", "points": ["p1", "p2", "p3"], "answer": "Respuesta"}'
+    )
+    tr = FakeTranslator(complete_replies=[non_question, forced_reply])
+    session, sent, _ = make_session(stt=stt, translator=tr)
+    await session.handle_control({"type": "config", "interview": True, "answerLang": "es"})
+    await session.handle_control({"type": "start", "targetLang": "en", "sourceLang": "es"})
+    for expected in (1, 2):
+        session.handle_audio(tone(1.2))
+        await until(lambda: stt.passes == expected)
+    await until(lambda: of_type(sent, "assist_skip"))
+    await session.handle_control({"type": "assist", "id": 1})
+    await until(lambda: of_type(sent, "assist"))
+    await session.handle_control({"type": "assist", "id": 999})
+    await until(
+        lambda: [m for m in of_type(sent, "error") if m.get("scope") == "assist" and m.get("id") == 999]
+    )
+    await session.stop()
+    await session.close()
+
+    assist = of_type(sent, "assist")[0]
+    assert assist["id"] == 1 and assist["forced"] is True
+    assert assist["question"] == "Ayúdame"
+    assert assist["points"] == ["p1", "p2", "p3"]
+    assert assist["answer"] == "Respuesta"
+    assert assist["lang"] == "es"
+    assert len(tr.complete_calls) == 2
+    unknown = [m for m in of_type(sent, "error") if m.get("scope") == "assist" and m.get("id") == 999]
+    assert len(unknown) == 1 and "999" in unknown[0]["message"]
+
+
+async def test_invalid_assist_json_reports_one_error_and_keeps_running():
+    stt = ScriptedSTT(
+        [
+            [("Hola.", 0.0, 0.4)],
+            [("Hola.", 0.0, 0.4)],
+        ]
+    )
+    tr = FakeTranslator(complete_replies=["not json at all"])
+    session, sent, _ = make_session(stt=stt, translator=tr)
+    await session.handle_control({"type": "config", "interview": True})
+    await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
+    for expected in (1, 2):
+        session.handle_audio(tone(1.2))
+        await until(lambda: stt.passes == expected)
+    await until(lambda: [m for m in of_type(sent, "error") if m.get("scope") == "assist"])
+    await session.handle_control({"type": "ping"})
+    await session.stop()
+    await session.close()
+
+    errors = [m for m in of_type(sent, "error") if m.get("scope") == "assist"]
+    assert len(errors) == 1
+    assert errors[0]["id"] == 1 and errors[0]["message"]
+    assert of_type(sent, "assist") == [] and of_type(sent, "assist_skip") == []
+    assert {"type": "pong"} in sent
+
+
+async def test_interview_off_makes_no_assist_calls():
+    stt = ScriptedSTT(
+        [
+            [("Pregunta?", 0.0, 0.5)],
+            [("Pregunta?", 0.0, 0.5)],
+        ]
+    )
+    tr = FakeTranslator()
+    session, sent, _ = make_session(stt=stt, translator=tr)
+    await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
+    for expected in (1, 2):
+        session.handle_audio(tone(1.2))
+        await until(lambda: stt.passes == expected)
+    await until(lambda: of_type(sent, "translation"))
+    await session.stop()
+    await session.close()
+
+    assert tr.complete_calls == []
+    assert of_type(sent, "assist_pending") == []
+    assert of_type(sent, "assist") == []
+    assert of_type(sent, "assist_skip") == []
+
+
+async def test_translation_still_works_in_interview_mode():
+    stt = ScriptedSTT(
+        [
+            [("Pregunta?", 0.0, 0.5)],
+            [("Pregunta?", 0.0, 0.5)],
+        ]
+    )
+    tr = FakeTranslator()
+    session, sent, _ = make_session(stt=stt, translator=tr)
+    await session.handle_control({"type": "config", "interview": True, "answerLang": "en"})
+    await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
+    for expected in (1, 2):
+        session.handle_audio(tone(1.2))
+        await until(lambda: stt.passes == expected)
+    await until(lambda: of_type(sent, "translation"))
+    await until(lambda: of_type(sent, "assist"))
+    await session.stop()
+    await session.close()
+
+    assert [m["text"] for m in of_type(sent, "translation")] == ["tr:Pregunta?:es"]
+    assert [m["text"] for m in of_type(sent, "segment")] == ["Pregunta?"]
+    assert len(tr.calls) == 1 and len(tr.complete_calls) == 1
+
+
+async def test_config_echoes_interview_and_answer_lang():
+    session, sent, _ = make_session()
+    await session.handle_control(
+        {"type": "config", "targetLang": "es", "sourceLang": "en", "interview": True, "answerLang": "en"}
+    )
+    assert sent[-1] == {
+        "type": "config",
+        "targetLang": "es",
+        "sourceLang": "en",
+        "interview": True,
+        "answerLang": "en",
+    }
+    await session.close()

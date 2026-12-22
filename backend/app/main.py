@@ -21,7 +21,7 @@ from .auth_helper import AuthClient
 from .config import SUPPORTED_LANGS, settings
 from .engine_home import EngineHome, engine_home as engine_home_for
 from .session import ListeningSession
-from .store import ALLOWED_KEYS, SettingsStore
+from .store import ALLOWED_KEYS, SettingsStore, validate_changes
 from .stt import create_stt
 from .translate import create_translator
 from .translate.base import TranslationError
@@ -297,12 +297,14 @@ def create_app(
 
         saved: SettingsStore = app.state.store
         translator = app.state.engines.translator
-        if "translatorModel" in body:
-            value = body["translatorModel"]
-            if value is not None and not isinstance(value, str):
-                return JSONResponse(
-                    status_code=400, content={"error": "translatorModel must be 'provider/id' or null"}
-                )
+        changes = {key: body[key] for key in body if key in ALLOWED_KEYS}
+        try:
+            validate_changes(changes)
+        except ValueError as exc:
+            return JSONResponse(status_code=400, content={"error": str(exc)})
+
+        if "translatorModel" in changes:
+            value = changes["translatorModel"]
             if value is not None:
                 try:
                     models_available = await translator.list_models()
@@ -320,8 +322,10 @@ def create_app(
                     await translator.reset_model()
                 except TranslationError as exc:
                     return JSONResponse(status_code=502, content={"error": str(exc)})
+
+        if changes:
             try:
-                saved.update({"translatorModel": value})
+                saved.update(changes)
             except ValueError as exc:
                 return JSONResponse(status_code=400, content={"error": str(exc)})
 
@@ -349,12 +353,15 @@ def create_app(
                 await ws.send_text(json.dumps(msg, ensure_ascii=False))
 
         app.state.clients.add(send)
+        saved: SettingsStore = app.state.store
         session = ListeningSession(
             settings=settings,
             stt=engines.stt,
             translator=engines.translator,
             send=send,
             stt_status=lambda: engines.stt_status,
+            profile=saved.profile,
+            answer_lang=saved.answer_lang,
         )
 
         async def credentials_changed() -> None:

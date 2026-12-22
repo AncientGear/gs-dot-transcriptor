@@ -33,6 +33,10 @@ class Translator(Protocol):
         on_delta: OnDelta | None = None,
     ) -> str: ...
 
+    async def complete(self, prompt: str) -> str:
+        """One generic completion through the same engine (interview assist, S4)."""
+        ...
+
     async def list_models(self) -> list[dict]: ...
 
     async def current_model(self) -> dict | None: ...
@@ -57,6 +61,9 @@ class NoopTranslator:
         return None
 
     async def translate(self, text, *, target_lang, source_lang, context, on_delta=None) -> str:
+        return ""
+
+    async def complete(self, prompt: str) -> str:
         return ""
 
     async def list_models(self) -> list[dict]:

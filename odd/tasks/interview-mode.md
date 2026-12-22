@@ -36,7 +36,7 @@ and the recent conversation as context. Builds on main @ 6275e4a.
 
 | ID | Specs | Route | Commit |
 | :-- | :-- | :-- | :-- |
-| T1 | S3, S4, S5, S7 | writer: backend (session assist worker, prompt + JSON parsing, settings), tests | — |
+| T1 | S3, S4, S5, S7 | writer: backend (session assist worker, prompt + JSON parsing, settings), tests | pending (parent commit) |
 | T2 | S3, S6, S7 | writer, parallel with T1 on the S3 protocol: web UI (third column, settings area, force button) | — |
 | T3 | S1–S7 | inline: README, live check, review, push | — |
 
@@ -45,3 +45,4 @@ and the recent conversation as context. Builds on main @ 6275e4a.
 - **L1** (user, verbatim): see S1.
 - **L2** (user answers): see S2.
 - **L3** (parent): protocol S3 fixed up front so backend and web can be written in parallel.
+- **L4** (writer T1): backend S3–S5 implemented; assist and translation share the engine's single run lock (requests serialise in lock order; assist coalesces so at most one follow-up waits), profile/answerLang persist in settings.json and apply to new sessions; backend tests green.

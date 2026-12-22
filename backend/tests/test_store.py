@@ -17,8 +17,16 @@ def test_round_trip_creates_a_private_file(tmp_path):
     store = SettingsStore(path)
     assert store.translator_model is None
 
-    assert store.update({"translatorModel": "fake/beta"}) == {"translatorModel": "fake/beta"}
-    assert json.loads(path.read_text()) == {"translatorModel": "fake/beta"}
+    assert store.update({"translatorModel": "fake/beta"}) == {
+        "translatorModel": "fake/beta",
+        "profile": "",
+        "answerLang": "es",
+    }
+    assert json.loads(path.read_text()) == {
+        "translatorModel": "fake/beta",
+        "profile": "",
+        "answerLang": "es",
+    }
     assert mode_of(path) == 0o600
     assert mode_of(path.parent) == 0o700
     assert SettingsStore(path).translator_model == "fake/beta"
@@ -29,7 +37,11 @@ def test_null_clears_the_saved_choice(tmp_path):
     store = SettingsStore(path)
     store.update({"translatorModel": "fake/beta"})
 
-    assert store.update({"translatorModel": None}) == {"translatorModel": None}
+    assert store.update({"translatorModel": None}) == {
+        "translatorModel": None,
+        "profile": "",
+        "answerLang": "es",
+    }
     assert SettingsStore(path).translator_model is None
 
 
@@ -38,7 +50,7 @@ def test_corrupt_file_is_set_aside(tmp_path):
     path.write_text("{not json")
     store = SettingsStore(path)
 
-    assert store.as_dict() == {"translatorModel": None}
+    assert store.as_dict() == {"translatorModel": None, "profile": "", "answerLang": "es"}
     aside = list(tmp_path.glob("settings.json.corrupt-*"))
     assert len(aside) == 1 and aside[0].read_text() == "{not json"
     store.update({"translatorModel": "fake/alpha"})
@@ -49,7 +61,7 @@ def test_non_object_file_is_set_aside(tmp_path):
     path = tmp_path / "settings.json"
     path.write_text("[1, 2]")
 
-    assert SettingsStore(path).as_dict() == {"translatorModel": None}
+    assert SettingsStore(path).as_dict() == {"translatorModel": None, "profile": "", "answerLang": "es"}
     assert list(tmp_path.glob("settings.json.corrupt-*"))
 
 
