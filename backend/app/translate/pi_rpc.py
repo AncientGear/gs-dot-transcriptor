@@ -167,20 +167,21 @@ class PiRpcTranslator:
         # it also tells us the model the engine picks on its own.
         try:
             state = await self._command_rpc({"type": "get_state"}, timeout=self._startup_timeout_s)
-        except Exception:
+            self._engine_default = _slim_model((state.get("data") or {}).get("model"))
+            self.current = self._engine_default
+            self.model_error = None
+            if self._desired:
+                provider, model_id = split_model(self._desired)
+                try:
+                    await self._set_model_rpc(provider, model_id)
+                except TranslationError as exc:
+                    # Not fatal: keep what the engine picked and say why in /api/status.
+                    self.model_error = str(exc)
+                    log.warning("saved translator model %s is unavailable: %s", self._desired, exc)
+        except BaseException:
+            # Includes cancellation mid-start: never leave a spawned child unclosed.
             await self.close()
             raise
-        self._engine_default = _slim_model((state.get("data") or {}).get("model"))
-        self.current = self._engine_default
-        self.model_error = None
-        if self._desired:
-            provider, model_id = split_model(self._desired)
-            try:
-                await self._set_model_rpc(provider, model_id)
-            except TranslationError as exc:
-                # Not fatal: keep what the engine picked and say why in /api/status.
-                self.model_error = str(exc)
-                log.warning("saved translator model %s is unavailable: %s", self._desired, exc)
 
     async def close(self) -> None:
         proc, self._proc = self._proc, None
@@ -391,7 +392,17 @@ class PiRpcTranslator:
                     await self._answer_ui_request(proc, record)
                 else:
                     events.put_nowait(record)
-        finally:
+        except asyncio.CancelledError:
+            # close() stops and reaps the process. Awaiting a live child from a
+            # cancelled reader would deadlock asyncio shutdown forever.
+            events.put_nowait({"type": "engine_exit", "code": proc.returncode})
+            _fail(responses, TranslationError("translator engine stopped"))
+            raise
+        except Exception as exc:
+            log.warning("translator stdout reader failed: %s", exc)
+            events.put_nowait({"type": "engine_exit", "code": proc.returncode})
+            _fail(responses, TranslationError("translator stdout reader failed"))
+        else:
             code = await proc.wait()
             log.warning("translator engine exited with code %s", code)
             events.put_nowait({"type": "engine_exit", "code": code})

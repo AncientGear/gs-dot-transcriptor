@@ -91,8 +91,8 @@ class Engines:
     ) -> None:
         self.store = store
         # The saved choice wins; TRANSLATOR_MODEL is only the initial default (S4).
-        saved = store.translator_model if store is not None else None
-        initial = saved if saved is not None else (settings.translator_model or None)
+        saved = getattr(store, "translator_model", None) if store is not None else None
+        initial = saved if saved else (settings.translator_model or None)
         self.translator_model = initial
         self.stt = stt if stt is not None else create_stt(settings)
         self.translator = translator if translator is not None else create_translator(settings, model=initial)
@@ -124,7 +124,7 @@ class Engines:
     def _assist_desired(self) -> str | None:
         """The assist model: its own saved choice, else whatever translation uses."""
         if self.store is not None:
-            saved = self.store.assist_model
+            saved = getattr(self.store, "assist_model", None)
             if saved:
                 return saved
         return getattr(self, "translator_model", None)

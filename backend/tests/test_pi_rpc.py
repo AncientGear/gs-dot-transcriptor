@@ -1,4 +1,5 @@
 import asyncio
+import os
 import sys
 from pathlib import Path
 
@@ -127,3 +128,34 @@ async def test_generic_completion_uses_the_same_engine_without_breaking_translat
     out = await translator.complete("assist prompt")
     assert out == '{"is_question": true, "question": "Q?", "points": ["a", "b", "c"], "answer": "A"}'
     assert await translator.translate("hola", target_lang="en", source_lang="es", context=[]) == "HOLA"
+
+
+async def test_loop_shutdown_with_a_running_unclosed_engine_does_not_hang():
+    """asyncio.run cancels the engine reader at shutdown; it must not wait for a live child."""
+    backend = Path(__file__).resolve().parents[1]
+    script = (
+        "import asyncio, sys\n"
+        "from app.translate.pi_rpc import PiRpcTranslator\n"
+        "async def main():\n"
+        "    t = PiRpcTranslator(command=[sys.executable, sys.argv[1]])\n"
+        "    await t.start()\n"
+        "asyncio.run(main())\n"
+    )
+    env = {**os.environ, "PYTHONPATH": str(backend)}
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        script,
+        str(Path(__file__).with_name("fake_pi.py")),
+        cwd=backend,
+        env=env,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=6)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        pytest.fail("asyncio shutdown hung waiting for a live engine at interpreter exit")
+    assert proc.returncode == 0, err.decode("utf-8", "replace")

@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import auth, main as main_module
+from app.config import Settings
 from app.main import Engines, create_app
 from app.store import SettingsStore
 from app.translate.base import TranslationError
@@ -353,4 +354,35 @@ async def test_assist_engine_is_built_with_the_translators_configuration(tmp_pat
     assert translator_model == "fake/beta"
     assert assist_model == "fake/beta"  # follows the translation model by default
 
+    await engines.close()
+
+
+async def test_engines_start_assist_when_given_the_runtime_settings_object(monkeypatch):
+    created = []
+
+    class MinimalEngine:
+        name = "minimal"
+
+        def __init__(self, model):
+            self.model = model
+            self.current = None
+            self.model_error = None
+
+        async def start(self):
+            pass
+
+        async def close(self):
+            pass
+
+    def fake_create(config, *, model=None):
+        engine = MinimalEngine(model)
+        created.append((config, model, engine))
+        return engine
+
+    monkeypatch.setattr(main_module, "create_translator", fake_create)
+    # The engine accepts the runtime settings in the store position (no assist_model attr).
+    engines = Engines(Settings(), stt=FakeSTT())
+    await engines.ensure_assist()
+    assert len(created) == 2  # translator + assist factory call
+    assert engines.assist_status == "ready"
     await engines.close()
