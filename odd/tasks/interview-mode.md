@@ -30,6 +30,11 @@ and the recent conversation as context. Builds on main @ 6275e4a.
   shows a third column «Ayuda» only in interview mode: for each line with help, the question, 3–5 bullet points and a
   «Ver respuesta completa» disclosure; a pending state; each transcribed line gets a small «Responder esto» button in
   interview mode that sends `assist`.
+- **S8** — Separate engines (L7): "podemos crear un worker o algo para cada apartado?" → decision "Un modelo por apartado
+  (recomendado)": translation and assist each get their own engine process (Pi/gentle-shell RPC), so they run in
+  parallel; the assist engine starts only when interview mode is on (lazily) and stops when no session uses it; ⚙ gets a
+  second model selector «Modelo de la ayuda» (default: same as translation, stored as `assistModel` in settings,
+  validated against the engine's model list like the translation model); `/api/status` reports both engines.
 - **S7** — Preserve: transcription, translation, provisional/segment flow, desktop app, access-key rules, all tests.
 
 ## Tasks
@@ -38,6 +43,7 @@ and the recent conversation as context. Builds on main @ 6275e4a.
 | :-- | :-- | :-- | :-- |
 | T1 | S3, S4, S5, S7 | writer: backend (session assist worker, prompt + JSON parsing, settings), tests | f1dc514 |
 | T2 | S3, S6, S7 | writer, parallel with T1 on the S3 protocol: web UI (third column, settings area, force button) | ac87549 |
+| T4 | S8, S7 | writer: second engine for assist + assistModel setting + UI selector, tests | — |
 | T3 | S1–S7 | inline: README, live check, review, push | — |
 
 ## Log
@@ -57,3 +63,5 @@ and the recent conversation as context. Builds on main @ 6275e4a.
   our services." → is_question=False (9.2 s); "¿Cómo manejarías una caída en producción?" → is_question=True, 5 points
   in English (9.1 s). Every reply parsed as strict JSON. Latency ~9–12 s per line with this model. README gained
   «Modo entrevista» and the protocol rows.
+- **L7** (user, verbatim): "podemos crear un worker o algo para cada apartado?" — decision: "Un modelo por apartado
+  (recomendado)". Parent note: each engine process costs ~150–200 MB RAM and shares the user's accounts.
