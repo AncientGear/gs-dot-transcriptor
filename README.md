@@ -225,6 +225,20 @@ scripts/gs-dot.sh daemon   # solo el daemon; abrí la URL que imprime (lleva #to
 
 En el navegador funciona igual, salvo el atajo global y el panel encima de todo. Ahí, para el audio del sistema, compartí una pestaña con «Compartir audio». El daemon pide la **clave de acceso**: abrí `http://127.0.0.1:4318/#token=<clave>` (la clave está en `~/.config/gs-dot/token`) y la UI la guarda sólo para esa pestaña y la borra de la barra de direcciones.
 
+## Modo entrevista
+
+Para entrevistas en vivo: **⚙ → Entrevista** activa el modo, elige el idioma de la respuesta (español o inglés) y
+guarda tu **perfil o CV** (hasta 20 000 caracteres, en `settings.json`; nunca va a los logs).
+
+- Cada línea **final** de la transcripción va al mismo motor que traduce (Pi / Gentle Shell), con tu perfil y las
+  últimas líneas de la conversación como contexto. El modelo contesta un JSON estricto que dice si es una pregunta.
+- Si lo es, la tercera columna **«Ayuda»** muestra la pregunta, de 3 a 5 puntos clave y un desplegable
+  «Ver respuesta completa». Si no lo es, no aparece nada.
+- **«Responder esto»** en cada línea pide la ayuda aunque el modelo no la haya tomado como pregunta.
+- La traducción sigue funcionando. Ayuda y traducción comparten el motor y van de a una; las líneas que llegan
+  mientras trabaja se agrupan en un solo pedido, así el atraso no crece.
+- En un panel angosto (≤ 640 px) las tres columnas se apilan.
+
 ## Latencia
 
 Medido con un discurso real en una GTX 1650 (Whisper `small`, `int8_float16`):
@@ -464,7 +478,8 @@ permitido, cierra con **4403**.
 | binario | PCM16 LE, mono, 16 kHz, sólo después del hello |
 | `{"type":"start","targetLang":"es","sourceLang":"auto"}` | ▶ (se rechaza con `error` `code:"not_ready"` si el modelo está cargando) |
 | `{"type":"pause"}` / `{"type":"resume"}` / `{"type":"stop"}` | ❚❚ / ▶ / ■ |
-| `{"type":"config","targetLang":"en","sourceLang":"es"}` | Cambia de idioma en caliente |
+| `{"type":"config","targetLang":"en","sourceLang":"es"}` | Cambia de idioma en caliente; también acepta `interview: true|false` y `answerLang: "es"|"en"` (modo entrevista) |
+| `{"type":"assist","id":3}` | Modo entrevista: pide ayuda para esa línea aunque no parezca una pregunta («Responder esto») |
 | `{"type":"auth_list"}` | Pide los proveedores del motor con sus métodos de inicio de sesión (S3) |
 | `{"type":"auth_login","providerId":"x","method":"oauth"|"api_key"}` | Empieza un inicio de sesión (uno por vez en todo el daemon) |
 | `{"type":"auth_answer","id":1,"value":"…"}` | Responde el `prompt` con ese `id` (una sola vez; no se registra) |
@@ -479,6 +494,7 @@ permitido, cierra con **4403**.
 | `provisional` | `{id, text, lang, start, end}`: línea recién cerrada con el texto de la primera pasada, sin traducir; el `segment` con el mismo id la reemplaza |
 | `segment` | `{id, text, lang, start, end}`: línea confirmada (texto de la pasada final) |
 | `translation_delta` / `translation` | `{ids, id, delta}` / `{ids, id, text, targetLang, skipped?}`; `ids` lista las líneas agrupadas |
+| `assist_pending` / `assist` / `assist_skip` | Modo entrevista: `{id}` mientras se arma la ayuda; `{id, question, points, answer, lang, forced}` si es una pregunta (o se forzó); `{id}` si no lo es. Fallos: `error` con `scope:"assist"` |
 | `settings` | `{translatorModel}` cuando cambia el modelo |
 | `auth_providers` | `{mode:"host"|"private", home, providers:[{id,name,methods,connected,source?,type?,unsupported?}]}`; nunca lleva secretos |
 | `auth_event` | `{kind:"auth_url"|"device_code"|"prompt"|"progress", …}`: `url`/`instructions`, `code`/`url`, `id`/`message`/`secret`/`input`/`options`, `message` |

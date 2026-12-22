@@ -52,3 +52,8 @@ and the recent conversation as context. Builds on main @ 6275e4a.
   «Responder esto» on committed rows, reset on reconnect, help included in copy. Layout: at <= 640 px the three columns
   stack as scrollable rows (no horizontal scroll). Headless harness with stubbed WebSocket/fetch: RED 1/8 on the base,
   GREEN 8/8.
+- **L6** (T3 live check with the user's real engine, gentle-shell): "Can you tell me about a project you're proud of?"
+  → is_question=True, 5 points, question/points in Spanish, uses the profile (11.8 s); "We use Kubernetes for most of
+  our services." → is_question=False (9.2 s); "¿Cómo manejarías una caída en producción?" → is_question=True, 5 points
+  in English (9.1 s). Every reply parsed as strict JSON. Latency ~9–12 s per line with this model. README gained
+  «Modo entrevista» and the protocol rows.
