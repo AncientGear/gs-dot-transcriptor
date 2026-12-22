@@ -1,0 +1,47 @@
+# Interview mode: detect questions and help answer them (gs-dot)
+
+A new mode for live interviews: every final line is checked by the LLM; when it is a question, a third column
+«Ayuda» shows key points and a full answer (collapsed) in the language the user picks, using the user's profile/CV
+and the recent conversation as context. Builds on main @ 6275e4a.
+
+## Specs
+
+- **S1** — User (L1): "Quiero agregar algo, un modo tipo entrevista, en este modo agregaremos un nuevo apartado el cual
+  determinará si es una pregunta o no (LLM) y ayudará a responder, se podrá elegir el idioma en el que se quiera la
+  respuesta"
+- **S2** — Decisions (L2): context "Mi perfil / CV (recomendado)" + "Lo que se viene hablando"; format "Puntos y respuesta
+  desplegable"; trigger "Automático + botón para forzar"; layout "Tercera columna «Ayuda» (recomendado)".
+- **S3** — Protocol (parent design, L3), additive (old clients ignore it):
+  - client → server: `config` accepts `interview: true|false` and `answerLang: "es"|"en"` (echoed back in the `config`
+    reply); `{"type":"assist","id":<segment id>}` forces help for that line (even if not a question).
+  - server → client: `{"type":"assist_pending","id":n}` when work starts on a line;
+    `{"type":"assist","id":n,"question":"…","points":["…",…],"answer":"…","lang":"es"|"en","forced":bool}` when it is a
+    question (or forced); `{"type":"assist_skip","id":n}` when the LLM says it is not a question;
+    `{"type":"error","scope":"assist","id":n,"message":"…"}` on failure.
+  - Only final `segment` text is used (never provisional/partial). Lines arriving while a request runs are coalesced
+    into one follow-up request (same rule as translation), so the backlog cannot grow; translation keeps working.
+- **S4** — LLM: one call per (coalesced) line set through the same engine used for translation (Pi/gentle-shell RPC),
+  with a strict JSON reply `{"is_question":bool,"question":str,"points":[str],"answer":str}`; context = the profile text
+  (if any) + the last lines of the conversation; reply language = `answerLang`. Invalid JSON → one `error` (no crash).
+- **S5** — Profile: `PUT /api/settings` accepts `profile` (text, max 20 000 characters, else 400 with a clear message and
+  nothing stored) and `answerLang`; `GET /api/settings` returns them; stored in settings.json like the model. The profile
+  is never logged.
+- **S6** — UI: ⚙ Ajustes gets an «Entrevista» area (toggle, answer language es/en, profile textarea with save); the panel
+  shows a third column «Ayuda» only in interview mode: for each line with help, the question, 3–5 bullet points and a
+  «Ver respuesta completa» disclosure; a pending state; each transcribed line gets a small «Responder esto» button in
+  interview mode that sends `assist`.
+- **S7** — Preserve: transcription, translation, provisional/segment flow, desktop app, access-key rules, all tests.
+
+## Tasks
+
+| ID | Specs | Route | Commit |
+| :-- | :-- | :-- | :-- |
+| T1 | S3, S4, S5, S7 | writer: backend (session assist worker, prompt + JSON parsing, settings), tests | — |
+| T2 | S3, S6, S7 | writer, parallel with T1 on the S3 protocol: web UI (third column, settings area, force button) | — |
+| T3 | S1–S7 | inline: README, live check, review, push | — |
+
+## Log
+
+- **L1** (user, verbatim): see S1.
+- **L2** (user answers): see S2.
+- **L3** (parent): protocol S3 fixed up front so backend and web can be written in parallel.
