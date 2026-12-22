@@ -227,16 +227,25 @@ En el navegador funciona igual, salvo el atajo global y el panel encima de todo.
 
 ## Modo entrevista
 
-Para entrevistas en vivo: **⚙ → Entrevista** activa el modo, elige el idioma de la respuesta (español o inglés) y
-guarda tu **perfil o CV** (hasta 20 000 caracteres, en `settings.json`; nunca va a los logs).
+Para entrevistas en vivo: **⚙ → Entrevista** activa el modo, elige el idioma de la respuesta (español o inglés),
+el **modelo de la ayuda** y guarda tu **perfil o CV** (hasta 20 000 caracteres, en `settings.json`; nunca va a los
+logs).
 
-- Cada línea **final** de la transcripción va al mismo motor que traduce (Pi / Gentle Shell), con tu perfil y las
-  últimas líneas de la conversación como contexto. El modelo contesta un JSON estricto que dice si es una pregunta.
-- Si lo es, la tercera columna **«Ayuda»** muestra la pregunta, de 3 a 5 puntos clave y un desplegable
-  «Ver respuesta completa». Si no lo es, no aparece nada.
+- Cada línea **final** de la transcripción va a un **motor propio para la ayuda** (Pi / Gentle Shell), separado del
+  de traducción, con tu perfil y las últimas líneas de la conversación como contexto. El modelo contesta un JSON
+  estricto que dice si es una pregunta.
+- **«Modelo de la ayuda»** elige el modelo de ese segundo motor; por defecto **«Mismo que la traducción»** (se
+  guarda como `assistModel` y se valida contra la lista de modelos del motor, igual que el de traducción). Se aplica
+  en caliente si el motor de ayuda ya está levantado.
+- El motor de ayuda arranca **perezosamente** cuando se activa el modo entrevista en alguna sesión, se comparte
+  entre sesiones y se apaga cuando ninguna lo usa. Mientras está levantado cuesta ~150–200 MB de RAM extra (y otro
+  proceso del motor); la traducción y la ayuda corren en paralelo, cada una con su proceso, así que una ayuda lenta
+  no demora la traducción. Si el motor de ayuda no puede arrancar, la ayuda muestra un error con
+  `scope:"assist"` y la traducción sigue funcionando.
+- Si el modelo contesta que es una pregunta, la tercera columna **«Ayuda»** muestra la pregunta, de 3 a 5 puntos
+  clave y un desplegable «Ver respuesta completa». Si no lo es, no aparece nada.
 - **«Responder esto»** en cada línea pide la ayuda aunque el modelo no la haya tomado como pregunta.
-- La traducción sigue funcionando. Ayuda y traducción comparten el motor y van de a una; las líneas que llegan
-  mientras trabaja se agrupan en un solo pedido, así el atraso no crece.
+- Las líneas que llegan mientras trabaja se agrupan en un solo pedido, así el atraso no crece.
 - En un panel angosto (≤ 640 px) las tres columnas se apilan.
 
 ## Latencia
@@ -360,8 +369,9 @@ ofrece **Iniciar sesión** (OAuth, con enlace de autorización o código de disp
   (`ModelRuntime.create({authPath, modelsPath}).login(...)`) sobre el **mismo `auth.json`** que lee el motor RPC. Los
   enlaces, códigos y preguntas se muestran en el panel; las respuestas viajan una sola vez y nunca se registran en logs.
   El formato del archivo, el bloqueo entre procesos y los permisos `0600` los pone el SDK, no el dot.
-- **Después de firmar** el motor se reinicia cuando está ocioso (una traducción en curso termina antes), se vuelve a
-  listar `/api/models` y se reaplica el modelo guardado; si no había ninguno, queda el que el motor elija.
+- **Después de firmar** los motores se reinician cuando están ociosos (una traducción o ayuda en curso termina antes):
+  el de traducción y, si está levantado, el de ayuda; se vuelve a listar `/api/models` y se reaplica el modelo guardado
+  de cada uno (si no había ninguno, queda el que el motor elija).
 - **Sin la suscripción de Claude:** el proveedor `anthropic` sólo admite **API key** desde el dot; su OAuth de
   suscripción no se ofrece (igual que en Gentle Dot, que no puede usarlo legalmente fuera de su propio flujo). En la
   terminal podés seguir usando `/login` como siempre.
@@ -495,7 +505,7 @@ permitido, cierra con **4403**.
 | `segment` | `{id, text, lang, start, end}`: línea confirmada (texto de la pasada final) |
 | `translation_delta` / `translation` | `{ids, id, delta}` / `{ids, id, text, targetLang, skipped?}`; `ids` lista las líneas agrupadas |
 | `assist_pending` / `assist` / `assist_skip` | Modo entrevista: `{id}` mientras se arma la ayuda; `{id, question, points, answer, lang, forced}` si es una pregunta (o se forzó); `{id}` si no lo es. Fallos: `error` con `scope:"assist"` |
-| `settings` | `{translatorModel}` cuando cambia el modelo |
+| `settings` | `{translatorModel, assistModel, profile, answerLang}` cuando cambian los ajustes |
 | `auth_providers` | `{mode:"host"|"private", home, providers:[{id,name,methods,connected,source?,type?,unsupported?}]}`; nunca lleva secretos |
 | `auth_event` | `{kind:"auth_url"|"device_code"|"prompt"|"progress", …}`: `url`/`instructions`, `code`/`url`, `id`/`message`/`secret`/`input`/`options`, `message` |
 | `auth_done` | `{ok, error?}`: resultado de un inicio/cierre de sesión |
@@ -514,9 +524,9 @@ archivos de la UI también, porque no llevan ningún secreto (la clave llega por
 | :-- | :-- |
 | `GET /health` | `{"ok":true}`, sin clave |
 | `POST /auth/proof` | `{"nonce":"…"}` (16 a 512 caracteres) → `{"algorithm":"hmac-sha256","proof":"…"}`, donde `proof` es `HMAC-SHA256(clave, "gs-dot/server-proof/v1:" + nonce)`; sin clave y con la misma lista de orígenes. Lo usa la app de escritorio antes de mandar la clave |
-| `GET /api/status` | Estado de los motores, modelo actual y `modelError` |
+| `GET /api/status` | Estado de los motores `stt`, `translator` y `assist` (este último `idle` si no se levantó), modelo actual y `modelError` de cada uno |
 | `GET /api/models` | `{current, models:[{provider,id,name,...}]}` |
-| `GET` / `PUT /api/settings` | `{translatorModel}`; un modelo que no está disponible o una clave desconocida devuelven 400 y no se guarda nada |
+| `GET` / `PUT /api/settings` | `{translatorModel, assistModel, profile, answerLang}`; `assistModel` vacío o `null` = mismo que la traducción. Un modelo que no está disponible o una clave desconocida devuelven 400 y no se guarda nada |
 
 ## Limitaciones conocidas
 

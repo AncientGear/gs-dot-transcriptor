@@ -43,7 +43,7 @@ and the recent conversation as context. Builds on main @ 6275e4a.
 | :-- | :-- | :-- | :-- |
 | T1 | S3, S4, S5, S7 | writer: backend (session assist worker, prompt + JSON parsing, settings), tests | f1dc514 |
 | T2 | S3, S6, S7 | writer, parallel with T1 on the S3 protocol: web UI (third column, settings area, force button) | ac87549 |
-| T4 | S8, S7 | writer: second engine for assist + assistModel setting + UI selector, tests | — |
+| T4 | S8, S7 | writer: second engine for assist + assistModel setting + UI selector, tests | pending (parent commit) |
 | T3 | S1–S7 | inline: README, live check, review, push | — |
 
 ## Log
@@ -65,3 +65,14 @@ and the recent conversation as context. Builds on main @ 6275e4a.
   «Modo entrevista» and the protocol rows.
 - **L7** (user, verbatim): "podemos crear un worker o algo para cada apartado?" — decision: "Un modelo por apartado
   (recomendado)". Parent note: each engine process costs ~150–200 MB RAM and shares the user's accounts.
+
+- **L8** (writer T4, S8/S7): second engine for assist, created lazily on `config interview:true`/forced assist via the
+  same `create_translator(settings)` config (own process), shared across sessions, stopped when no session uses it and
+  on daemon shutdown, restarted with the translator after sign-in (same idle rule); the session assist worker uses it
+  instead of the translator, so assist and translation overlap. `assistModel` persists in settings.json (null/"" =
+  follow translation, validated against the model list like `translatorModel`, live-applied when the assist engine is
+  running), `/api/status` reports `assist` (`idle` until started). ⚙ → Entrevista has «Modelo de la ayuda» with
+  «Mismo que la traducción». Backend tests: RED 64 failed on base (new session/engine/settings/store tests), GREEN
+  215 passed (`cd backend && ../.venv/bin/python -m pytest -q`). `node --check web/app.js` OK; throwaway headless
+  harness (stubbed fetch/WebSocket, under `$TMPDIR`) verified the selector uses /api/models, preselects the saved
+  value, PUTs `{assistModel: "provider/id"}` / `null`, and shows the 400 error while restoring the saved selection.

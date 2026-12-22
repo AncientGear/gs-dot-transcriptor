@@ -26,10 +26,11 @@ from .config import SUPPORTED_LANGS
 log = logging.getLogger(__name__)
 
 MODEL_KEY = "translatorModel"
+ASSIST_MODEL_KEY = "assistModel"
 PROFILE_KEY = "profile"
 ANSWER_LANG_KEY = "answerLang"
 MAX_PROFILE_CHARS = 20_000
-ALLOWED_KEYS = frozenset({MODEL_KEY, PROFILE_KEY, ANSWER_LANG_KEY})
+ALLOWED_KEYS = frozenset({MODEL_KEY, ASSIST_MODEL_KEY, PROFILE_KEY, ANSWER_LANG_KEY})
 
 
 def validate_changes(changes: dict) -> None:
@@ -43,6 +44,9 @@ def validate_changes(changes: dict) -> None:
         if key == MODEL_KEY:
             if value is not None and not (isinstance(value, str) and value.strip()):
                 raise ValueError("translatorModel must be 'provider/id' or null")
+        elif key == ASSIST_MODEL_KEY:
+            if value is not None and not isinstance(value, str):
+                raise ValueError("assistModel must be 'provider/id' or null")
         elif key == PROFILE_KEY:
             if not isinstance(value, str):
                 raise ValueError("profile must be a string")
@@ -67,7 +71,7 @@ class SettingsStore:
 
     def __init__(self, path: Path | str | None = None) -> None:
         self.path = Path(path) if path is not None else config_dir() / "settings.json"
-        self._data: dict = {MODEL_KEY: None, PROFILE_KEY: "", ANSWER_LANG_KEY: "es"}
+        self._data: dict = {MODEL_KEY: None, ASSIST_MODEL_KEY: None, PROFILE_KEY: "", ANSWER_LANG_KEY: "es"}
         self._load()
 
     # -- reads ------------------------------------------------------------
@@ -75,6 +79,10 @@ class SettingsStore:
     @property
     def translator_model(self) -> str | None:
         return self._data.get(MODEL_KEY)
+
+    @property
+    def assist_model(self) -> str | None:
+        return self._data.get(ASSIST_MODEL_KEY) or None
 
     @property
     def profile(self) -> str:
@@ -91,6 +99,10 @@ class SettingsStore:
 
     def update(self, changes: dict) -> dict:
         """Validate, persist, then apply in memory (an unknown key writes nothing)."""
+        changes = dict(changes)
+        if ASSIST_MODEL_KEY in changes and isinstance(changes[ASSIST_MODEL_KEY], str):
+            if not changes[ASSIST_MODEL_KEY].strip():
+                changes[ASSIST_MODEL_KEY] = None
         validate_changes(changes)
         data = dict(self._data)
         data.update(changes)
@@ -120,6 +132,11 @@ class SettingsStore:
             self._data[MODEL_KEY] = value
         elif MODEL_KEY in parsed:
             log.warning("ignoring invalid translatorModel in %s", self.path)
+        assist = parsed.get(ASSIST_MODEL_KEY)
+        if assist is None or isinstance(assist, str):
+            self._data[ASSIST_MODEL_KEY] = assist if (isinstance(assist, str) and assist.strip()) else None
+        elif ASSIST_MODEL_KEY in parsed:
+            log.warning("ignoring invalid assistModel in %s", self.path)
         profile = parsed.get(PROFILE_KEY)
         if isinstance(profile, str) and len(profile) <= MAX_PROFILE_CHARS:
             self._data[PROFILE_KEY] = profile

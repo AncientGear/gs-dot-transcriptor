@@ -353,15 +353,22 @@ def test_settings_put_needs_the_key_and_is_unchanged_with_it(client, token, toke
     assert refused.status_code == 401
     assert client.get("/api/settings", headers=bearer(token)).json() == {
         "translatorModel": None,
+        "assistModel": None,
         "profile": "",
         "answerLang": "es",
     }
 
     saved = client.put("/api/settings", json={"translatorModel": "fake/alpha"}, headers=bearer(token))
     assert saved.status_code == 200
-    assert saved.json() == {"translatorModel": "fake/alpha", "profile": "", "answerLang": "es"}
+    assert saved.json() == {
+        "translatorModel": "fake/alpha",
+        "assistModel": None,
+        "profile": "",
+        "answerLang": "es",
+    }
     assert client.get("/api/settings", headers=bearer(token)).json() == {
         "translatorModel": "fake/alpha",
+        "assistModel": None,
         "profile": "",
         "answerLang": "es",
     }

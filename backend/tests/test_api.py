@@ -144,7 +144,7 @@ def test_models_lists_every_engine_model(client):
     assert data["current"]["id"] == "alpha"
 
 
-DEFAULT_SETTINGS = {"translatorModel": None, "profile": "", "answerLang": "es"}
+DEFAULT_SETTINGS = {"translatorModel": None, "assistModel": None, "profile": "", "answerLang": "es"}
 
 
 def test_settings_start_empty(client, store_path):

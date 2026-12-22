@@ -29,6 +29,7 @@ const ui = {
   paneModel: $('pane-model'), paneAccounts: $('pane-accounts'), paneInterview: $('pane-interview'),
   accountsList: $('accounts-list'), accountsNote: $('accounts-note'), accountsError: $('accounts-error'),
   interviewEnabled: $('interview-enabled'), interviewLang: $('interview-lang'),
+  interviewModel: $('interview-model'),
   interviewProfile: $('interview-profile'), interviewSave: $('interview-save'),
   interviewError: $('interview-error'),
   columns: $('columns'), helpSection: $('help-section'), linesHelp: $('lines-help'), helpTag: $('help-tag'),
@@ -54,6 +55,7 @@ let sourceKind = recall('source') === 'mic' ? 'mic' : 'display';
 let deviceId = recall('device');
 let devices = []; // audioinput devices, labels filled in once permission is granted
 let translatorModel = null; // saved choice ("provider/id") or null = engine default
+let assistModel = null; // saved assist choice ("provider/id") or null = same as translation
 let currentModel = null; // model object the engine reports right now
 let models = null; // last /api/models list
 const rows = new Map(); // segment id -> { src: <li>, dst: <li> }
@@ -208,6 +210,8 @@ function onServer(msg) {
       break;
     case 'settings':
       setTranslatorModel(msg.translatorModel ?? null);
+      assistModel = msg.assistModel ?? null;
+      renderAssistModels();
       break;
     case 'auth_providers':
       onAuthProviders(msg);
@@ -674,6 +678,43 @@ function renderModels() {
     empty.textContent = models ? 'Ningún modelo coincide con el filtro.' : 'Cargando modelos…';
     ui.modelList.append(empty);
   }
+  renderAssistModels();
+}
+
+// The assist model selector in ⚙ → Entrevista reuses the same /api/models list.
+function renderAssistModels() {
+  if (!ui.interviewModel) return;
+  const select = ui.interviewModel;
+  const saved = assistModel ?? '';
+  select.replaceChildren();
+  const same = document.createElement('option');
+  same.value = '';
+  same.textContent = 'Mismo que la traducción';
+  select.append(same);
+  const groups = new Map();
+  for (const model of models ?? []) {
+    if (!groups.has(model.provider)) groups.set(model.provider, []);
+    groups.get(model.provider).push(model);
+  }
+  for (const provider of [...groups.keys()].sort()) {
+    const group = document.createElement('optgroup');
+    group.label = provider;
+    for (const model of groups.get(provider)) {
+      const value = modelValue(model);
+      const option = document.createElement('option');
+      option.value = value;
+      option.textContent = model.name && model.name !== model.id ? `${model.name} (${value})` : value;
+      group.append(option);
+    }
+    select.append(group);
+  }
+  if (saved && ![...select.options].some((option) => option.value === saved)) {
+    const option = document.createElement('option');
+    option.value = saved;
+    option.textContent = saved;
+    select.append(option);
+  }
+  select.value = saved;
 }
 
 async function refreshModels() {
@@ -702,6 +743,7 @@ async function refreshSavedSettings() {
     if (res.status === 401) { authFailed(); throw new Error('clave de acceso requerida'); }
     const data = await res.json();
     translatorModel = data.translatorModel ?? null;
+    assistModel = data.assistModel ?? null;
     applyInterviewSettings(data);
     updateModelLabel();
     renderModels();
@@ -791,6 +833,9 @@ if (ui.interviewLang) {
   });
 }
 if (ui.interviewSave) ui.interviewSave.addEventListener('click', saveInterviewProfile);
+if (ui.interviewModel) {
+  ui.interviewModel.addEventListener('change', () => applyAssistModel(ui.interviewModel.value));
+}
 
 // ---------------------------------------------------------------- accounts («Cuentas», S3)
 // Sign-in happens inside the engine home the daemon reads, so the dot only
@@ -1225,6 +1270,31 @@ function showInterviewError(message) {
   if (!ui.interviewError) return;
   ui.interviewError.textContent = message;
   ui.interviewError.hidden = false;
+}
+
+async function applyAssistModel(value) {
+  if (authBlocked) return;
+  clearInterviewError();
+  if (ui.interviewModel) ui.interviewModel.disabled = true;
+  try {
+    const res = await apiFetch('api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ assistModel: value || null }),
+    });
+    if (res.status === 401) { authFailed(); throw new Error('clave de acceso requerida'); }
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || body.detail || body.message || `HTTP ${res.status}`);
+    assistModel = body.assistModel ?? null;
+    renderAssistModels();
+    if (assistModel) say('Modelo de la ayuda actualizado.');
+    else say('La ayuda usa el mismo modelo que la traducción.');
+  } catch (err) {
+    showInterviewError(err.message);
+    renderAssistModels(); // back to what is actually saved
+  } finally {
+    if (ui.interviewModel) ui.interviewModel.disabled = false;
+  }
 }
 
 async function saveInterviewProfile() {

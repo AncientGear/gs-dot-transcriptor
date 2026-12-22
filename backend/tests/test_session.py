@@ -102,6 +102,7 @@ def make_session(
     *,
     stt=None,
     translator=None,
+    assist=None,
     stt_status=lambda: "ready",
     settings=None,
     profile="",
@@ -118,6 +119,7 @@ def make_session(
         settings=settings if settings is not None else Settings(),
         stt=stt,
         translator=tr,
+        assist=assist,
         send=send,
         stt_status=stt_status,
         profile=profile,
@@ -1028,3 +1030,149 @@ async def test_config_echoes_interview_and_answer_lang():
         "answerLang": "en",
     }
     await session.close()
+
+
+class GatedAssist(FakeTranslator):
+    """A second engine whose completion blocks until the test releases it."""
+
+    def __init__(self, reply=None):
+        super().__init__(complete_replies=[reply] if reply is not None else [])
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def complete(self, prompt):
+        self.complete_calls.append(prompt)
+        self.started.set()
+        await self.release.wait()
+        if self.complete_replies:
+            return self.complete_replies.pop(0)
+        return '{"is_question": true, "question": "Q?", "points": ["a", "b", "c"], "answer": "A"}'
+
+
+class SharedLockTranslator(FakeTranslator):
+    """One lock shared by translate and complete, like the old single engine."""
+
+    def __init__(self):
+        super().__init__()
+        self.lock = asyncio.Lock()
+
+    async def translate(self, text, *, target_lang, source_lang, context, on_delta=None):
+        async with self.lock:
+            return await super().translate(
+                text,
+                target_lang=target_lang,
+                source_lang=source_lang,
+                context=context,
+                on_delta=on_delta,
+            )
+
+    async def complete(self, prompt):
+        async with self.lock:
+            return await super().complete(prompt)
+
+
+class FailingAssist(FakeTranslator):
+    async def complete(self, prompt):
+        self.complete_calls.append(prompt)
+        raise RuntimeError("assist engine failed to start: boom")
+
+
+async def test_assist_calls_go_to_the_second_engine_not_the_translator():
+    stt = ScriptedSTT(
+        [
+            [("What", 0.0, 0.3), ("now?", 0.3, 0.6)],
+            [("What", 0.0, 0.3), ("now?", 0.3, 0.6)],
+        ]
+    )
+    reply = '{"is_question": true, "question": "What now?", "points": ["one", "two", "three"], "answer": "Do it."}'
+    tr = FakeTranslator()
+    assist = FakeTranslator(complete_replies=[reply])
+    session, sent, _ = make_session(stt=stt, translator=tr, assist=assist)
+    await session.handle_control({"type": "config", "interview": True, "answerLang": "en"})
+    await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
+    for expected in (1, 2):
+        session.handle_audio(tone(1.2))
+        await until(lambda: stt.passes == expected)
+    await until(lambda: of_type(sent, "assist"))
+    await session.stop()
+    await session.close()
+
+    assert tr.complete_calls == []  # translation engine never receives assist prompts
+    assert len(assist.complete_calls) == 1
+    assert of_type(sent, "assist")[0]["question"] == "What now?"
+    assert [m["text"] for m in of_type(sent, "translation")] == ["tr:What now?:es"]
+
+
+async def test_slow_assist_does_not_delay_translation():
+    stt = ScriptedSTT(
+        [
+            [("What", 0.0, 0.3), ("now?", 0.3, 0.6)],
+            [("What", 0.0, 0.3), ("now?", 0.3, 0.6)],
+        ]
+    )
+    tr = SharedLockTranslator()
+    assist = GatedAssist()
+    session, sent, _ = make_session(stt=stt, translator=tr, assist=assist)
+    await session.handle_control({"type": "config", "interview": True})
+    await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
+    for expected in (1, 2):
+        session.handle_audio(tone(1.2))
+        await until(lambda: stt.passes == expected)
+    await until(assist.started.is_set)
+    assert tr.complete_calls == []
+    # The translation must arrive while the assist call is still blocked.
+    await until(lambda: of_type(sent, "translation"))
+    assert of_type(sent, "assist") == []
+    assist.release.set()
+    await until(lambda: of_type(sent, "assist"))
+    await session.stop()
+    await session.close()
+
+
+async def test_assist_engine_failure_reports_scope_assist_and_translation_continues():
+    stt = ScriptedSTT(
+        [
+            [("What", 0.0, 0.3), ("now?", 0.3, 0.6)],
+            [("What", 0.0, 0.3), ("now?", 0.3, 0.6)],
+        ]
+    )
+    tr = FakeTranslator()
+    assist = FailingAssist()
+    session, sent, _ = make_session(stt=stt, translator=tr, assist=assist)
+    await session.handle_control({"type": "config", "interview": True})
+    await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
+    for expected in (1, 2):
+        session.handle_audio(tone(1.2))
+        await until(lambda: stt.passes == expected)
+    await until(lambda: [m for m in of_type(sent, "error") if m.get("scope") == "assist"])
+    await until(lambda: of_type(sent, "translation"))
+    await session.stop()
+    await session.close()
+
+    errors = [m for m in of_type(sent, "error") if m.get("scope") == "assist"]
+    assert len(errors) == 1 and errors[0]["id"] == 1
+    assert "assist engine failed to start: boom" in errors[0]["message"]
+    assert [m["text"] for m in of_type(sent, "translation")] == ["tr:What now?:es"]
+    assert tr.complete_calls == []
+
+
+async def test_interview_off_never_calls_the_assist_engine():
+    stt = ScriptedSTT(
+        [
+            [("Hola.", 0.0, 0.4)],
+            [("Hola.", 0.0, 0.4)],
+        ]
+    )
+    tr = FakeTranslator()
+    assist = FakeTranslator()
+    session, sent, _ = make_session(stt=stt, translator=tr, assist=assist)
+    await session.handle_control({"type": "start", "targetLang": "es", "sourceLang": "en"})
+    for expected in (1, 2):
+        session.handle_audio(tone(1.2))
+        await until(lambda: stt.passes == expected)
+    await until(lambda: of_type(sent, "translation"))
+    await session.stop()
+    await session.close()
+
+    assert assist.complete_calls == []
+    assert tr.complete_calls == []

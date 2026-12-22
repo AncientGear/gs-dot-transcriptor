@@ -41,10 +41,9 @@ Design notes
 * Interview assist (S3/S4) is opt-in per session (``config`` with
   ``interview: true``). Final segments are queued to one assist worker that
   coalesces lines the same way; forced ``assist`` messages reuse the stored final
-  text by id. Assist and translation share the single Pi/gentle-shell engine:
-  its run lock serialises them one at a time in the order it grants them, and
-  coalescing means at most one assist follow-up can be waiting behind a
-  translation.
+  text by id. Assist uses its own engine (S8), started lazily when interview mode
+  is turned on, so translation and assist run in parallel instead of sharing one
+  engine lock.
 """
 
 from __future__ import annotations
@@ -123,10 +122,14 @@ class ListeningSession:
         stt_status: Status = lambda: "ready",
         profile: str = "",
         answer_lang: str = "es",
+        assist: object | None = None,
     ) -> None:
         self._settings = settings
         self._stt = stt
         self._translator = translator
+        self._assist = assist
+        self._assist_active = False
+        self._assist_start_task: asyncio.Task | None = None
         self._send = send
         self._stt_status = stt_status
         self.state = IDLE
@@ -168,6 +171,7 @@ class ListeningSession:
         if kind == "start":
             self._apply_langs(msg)
             self._apply_interview(msg)
+            await self._sync_assist_interest()
             if not await self._stt_ready():
                 return
             if self.state in (IDLE, STOPPING):
@@ -188,6 +192,7 @@ class ListeningSession:
         elif kind == "config":
             self._apply_langs(msg)
             self._apply_interview(msg)
+            await self._sync_assist_interest()
             await self._send(
                 {
                     "type": "config",
@@ -228,6 +233,39 @@ class ListeningSession:
         if isinstance(answer_lang, str) and answer_lang in SUPPORTED_LANGS:
             self.answer_lang = answer_lang
 
+    async def _sync_assist_interest(self) -> None:
+        """Register/unregister this session with the lazy second engine (S8)."""
+        if self._assist is None:
+            return
+        if self.interview and not self._assist_active:
+            self._assist_active = True
+            acquire = getattr(self._assist, "acquire", None)
+            if callable(acquire):
+                acquire()
+            self._spawn_assist_start()
+        elif not self.interview and self._assist_active:
+            self._assist_active = False
+            release = getattr(self._assist, "release", None)
+            if callable(release):
+                await release()
+
+    def _spawn_assist_start(self) -> None:
+        ensure = getattr(self._assist, "ensure", None)
+        if not callable(ensure):
+            return
+        if self._assist_start_task is not None and not self._assist_start_task.done():
+            return
+
+        async def run() -> None:
+            try:
+                await ensure()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning("assist engine failed to start: %s", exc)
+
+        self._assist_start_task = asyncio.create_task(run())
+
     async def _force_assist(self, msg: dict) -> None:
         line_id = msg.get("id")
         if not isinstance(line_id, int) or isinstance(line_id, bool):
@@ -251,6 +289,7 @@ class ListeningSession:
                 }
             )
             return
+        await self._sync_assist_interest()
         self._assist_q.put_nowait(_AssistJob(id=line_id, text=text, forced=True))
 
     async def stop(self) -> None:
@@ -268,15 +307,26 @@ class ListeningSession:
     async def close(self) -> None:
         for worker in self._workers:
             worker.cancel()
+        if self._assist_start_task is not None:
+            self._assist_start_task.cancel()
         for worker in self._workers:
             with contextlib.suppress(asyncio.CancelledError):
                 await worker
+        if self._assist_start_task is not None:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._assist_start_task
+            self._assist_start_task = None
         # Workers are gone: an item still queued would keep a stop()/pause()
         # awaiting its join() forever, so mark every one of them done.
         for queue in (self._stt_q, self._final_q, self._tr_q, self._assist_q):
             while not queue.empty():
                 queue.get_nowait()
                 queue.task_done()
+        if self._assist_active and self._assist is not None:
+            self._assist_active = False
+            release = getattr(self._assist, "release", None)
+            if callable(release):
+                await release()
 
     # -- audio ------------------------------------------------------------
 
@@ -696,12 +746,12 @@ class ListeningSession:
                     index[job.id] = len(group)
                     group.append(job)
             try:
-                await self._assist(group)
+                await self._run_assist(group)
             finally:
                 for _ in jobs:
                     self._assist_q.task_done()
 
-    async def _assist(self, group: list[_AssistJob]) -> None:
+    async def _run_assist(self, group: list[_AssistJob]) -> None:
         for job in group:
             await self._send({"type": "assist_pending", "id": job.id})
         lang = self.answer_lang
@@ -716,8 +766,9 @@ class ListeningSession:
             answer_lang=lang,
             forced=forced,
         )
+        engine = self._assist if self._assist is not None else self._translator
         try:
-            raw = await self._translator.complete(prompt)
+            raw = await engine.complete(prompt)
         except Exception as exc:
             log.warning("assist failed: %s", exc)
             for job in group:

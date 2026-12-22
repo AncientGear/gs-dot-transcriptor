@@ -55,22 +55,164 @@ async def _authenticated(ws: WebSocket, key: str, timeout: float) -> bool:
     return auth.matches(key, hello.get("token"))
 
 
+_UNSET = object()
+
+
+class AssistDriver:
+    """Session-facing handle for the lazy second engine (S8)."""
+
+    def __init__(self, engines: "Engines") -> None:
+        self._engines = engines
+
+    def acquire(self) -> None:
+        self._engines.acquire_assist()
+
+    async def release(self) -> None:
+        await self._engines.release_assist()
+
+    async def ensure(self) -> None:
+        await self._engines.ensure_assist()
+
+    async def complete(self, prompt: str) -> str:
+        return await self._engines.complete_assist(prompt)
+
+
 class Engines:
     """Shared, slow-to-start engines, warmed up in the background."""
 
-    def __init__(self, store: SettingsStore | None = None, *, translator=None, stt=None) -> None:
+    def __init__(
+        self,
+        store: SettingsStore | None = None,
+        *,
+        translator=None,
+        stt=None,
+        assist_translator=None,
+        assist_factory=None,
+    ) -> None:
         self.store = store
         # The saved choice wins; TRANSLATOR_MODEL is only the initial default (S4).
         saved = store.translator_model if store is not None else None
         initial = saved if saved is not None else (settings.translator_model or None)
+        self.translator_model = initial
         self.stt = stt if stt is not None else create_stt(settings)
         self.translator = translator if translator is not None else create_translator(settings, model=initial)
+        # The assist engine (S8) is created lazily on first use and has its own
+        # process, command, home and environment (same factory settings).
+        self._injected_assist = assist_translator
+        self._assist = assist_translator
+        self._assist_factory = assist_factory
+        if assist_translator is not None:
+            desired = self._assist_desired()
+            self._assist_model_applied: object = desired if desired is None else _UNSET
+        else:
+            self._assist_model_applied = _UNSET
+        self._assist_users = 0
+        self.assist_status = "idle"
         self.stt_status = "loading"
         self.translator_status = "starting"
         self.errors: dict[str, str] = {}
         # Serialises the first start and the post-sign-in restarts (S3): they must
         # never interleave, or one would kill the engine the other is waiting on.
         self._engine_lock = asyncio.Lock()
+        self._assist_lock = asyncio.Lock()
+
+    def assist_driver(self) -> AssistDriver:
+        return AssistDriver(self)
+
+    # -- desired models ---------------------------------------------------
+
+    def _assist_desired(self) -> str | None:
+        """The assist model: its own saved choice, else whatever translation uses."""
+        if self.store is not None:
+            saved = self.store.assist_model
+            if saved:
+                return saved
+        return getattr(self, "translator_model", None)
+
+    # -- assist engine lifecycle (S8) -------------------------------------
+
+    def acquire_assist(self) -> None:
+        self._assist_users += 1
+
+    async def release_assist(self) -> None:
+        self._assist_users = max(0, self._assist_users - 1)
+        if self._assist_users:
+            return
+        async with self._assist_lock:
+            if self._assist_users:  # a session arrived while we waited for the lock
+                return
+            if self._assist is not None and self.assist_status != "idle":
+                with contextlib.suppress(Exception):
+                    await self._assist.close()
+            self.assist_status = "idle"
+            self.errors.pop("assist", None)
+            self._assist = None
+            self._assist_model_applied = _UNSET
+
+    async def _apply_assist_model_locked(self, desired: str | None) -> None:
+        if desired is None:
+            await self._assist.reset_model()
+        else:
+            provider, _, model_id = desired.partition("/")
+            await self._assist.set_model(provider, model_id)
+        self._assist_model_applied = desired
+
+    async def _start_assist_locked(self) -> object:
+        if self._assist is None:
+            desired = self._assist_desired()
+            if self._assist_factory is not None:
+                self._assist = self._assist_factory(desired)
+                self._assist_model_applied = desired
+            elif self._injected_assist is not None:
+                self._assist = self._injected_assist
+                self._assist_model_applied = desired if desired is None else _UNSET
+            else:
+                self._assist = create_translator(settings, model=desired)
+                self._assist_model_applied = desired
+        if self.assist_status == "ready":
+            return self._assist
+        self.assist_status = "starting"
+        try:
+            await self._assist.start()
+        except asyncio.CancelledError:
+            self.assist_status = "idle"
+            with contextlib.suppress(Exception):
+                await self._assist.close()
+            raise
+        except Exception as exc:
+            self.assist_status = "error"
+            self.errors["assist"] = str(exc)
+            log.error("assist engine failed to start: %s", exc)
+            raise TranslationError(f"assist engine failed to start: {exc}") from exc
+        desired = self._assist_desired()
+        if self._assist_model_applied is not desired:
+            try:
+                await self._apply_assist_model_locked(desired)
+            except TranslationError as exc:
+                # Not fatal: keep what the engine picked and say why in /api/status.
+                log.warning("el modelo guardado de ayuda %s no está disponible: %s", desired, exc)
+        self.assist_status = "ready"
+        self.errors.pop("assist", None)
+        return self._assist
+
+    async def ensure_assist(self) -> object:
+        async with self._assist_lock:
+            return await self._start_assist_locked()
+
+    async def complete_assist(self, prompt: str) -> str:
+        engine = await self.ensure_assist()
+        return await engine.complete(prompt)
+
+    async def set_assist_model(self, desired: str | None) -> None:
+        """Apply a model live to the assist engine when it is running (S8)."""
+        async with self._assist_lock:
+            if self._assist is None or self.assist_status != "ready":
+                return
+            if desired == self._assist_model_applied:
+                return
+            await self._apply_assist_model_locked(desired)
+
+    # -- translator lifecycle ---------------------------------------------
 
     async def restart_translator(self) -> None:
         """Restart the engine so it reads new credentials, then re-apply the saved model (S3).
@@ -78,7 +220,8 @@ class Engines:
         ``restart()`` waits for a running translation, and ``start()`` already
         re-applies the desired model; listing first proves the engine answers
         again, and the explicit ``set_model`` covers an engine that came back on
-        its own default.
+        its own default. The assist engine restarts with it, under the same
+        idle-work rule (S8).
         """
         async with self._engine_lock:
             saved = self.store.translator_model if self.store is not None else None
@@ -89,19 +232,67 @@ class Engines:
                 log.error("no pude reiniciar el motor de traducción: %s", exc)
                 self.translator_status = "error"
                 self.errors["translator"] = str(exc)
-                return
-            self.translator_status = "ready"
-            self.errors.pop("translator", None)
-            try:
-                await self.translator.list_models()
-            except Exception as exc:  # the catalog is only a warm-up here
-                log.warning("el motor no listó sus modelos tras el inicio de sesión: %s", exc)
-            if saved:
-                provider, _, model_id = saved.partition("/")
+            else:
+                self.translator_status = "ready"
+                self.errors.pop("translator", None)
                 try:
-                    await self.translator.set_model(provider, model_id)
+                    await self.translator.list_models()
+                except Exception as exc:  # the catalog is only a warm-up here
+                    log.warning("el motor no listó sus modelos tras el inicio de sesión: %s", exc)
+                if saved:
+                    provider, _, model_id = saved.partition("/")
+                    try:
+                        await self.translator.set_model(provider, model_id)
+                    except TranslationError as exc:
+                        log.warning("el modelo guardado %s no está disponible: %s", saved, exc)
+                    self.translator_model = saved
+        await self._restart_assist()
+
+    async def _restart_assist(self) -> None:
+        assist = getattr(self, "_assist", None)
+        if assist is None or getattr(self, "assist_status", "idle") == "idle":
+            return
+
+        async def restart_locked() -> None:
+            self.assist_status = "restarting"
+            try:
+                await assist.restart()
+            except Exception as exc:
+                log.error("no pude reiniciar el motor de ayuda: %s", exc)
+                self.assist_status = "error"
+                self.errors["assist"] = str(exc)
+                return
+            self.assist_status = "ready"
+            self.errors.pop("assist", None)
+            try:
+                await assist.list_models()
+            except Exception as exc:  # the catalog is only a warm-up here
+                log.warning("el motor de ayuda no listó sus modelos: %s", exc)
+            desired = self._assist_desired() if hasattr(self, "_assist_desired") else None
+            if desired is not None:
+                provider, _, model_id = desired.partition("/")
+                try:
+                    await assist.set_model(provider, model_id)
+                    self._assist_model_applied = desired
                 except TranslationError as exc:
-                    log.warning("el modelo guardado %s no está disponible: %s", saved, exc)
+                    log.warning("el modelo guardado de ayuda %s no está disponible: %s", desired, exc)
+
+        lock = getattr(self, "_assist_lock", None)
+        if lock is None:
+            await restart_locked()
+        else:
+            async with lock:
+                await restart_locked()
+
+    async def close(self) -> None:
+        translator = getattr(self, "translator", None)
+        assist = getattr(self, "_assist", None)
+        if translator is not None:
+            with contextlib.suppress(Exception):
+                await translator.close()
+        if assist is not None and assist is not translator:
+            with contextlib.suppress(Exception):
+                await assist.close()
 
     async def warm_up(self) -> None:
         await asyncio.gather(self._warm_stt(), self._warm_translator())
@@ -126,6 +317,10 @@ class Engines:
 
     def status(self) -> dict:
         translator = self.translator
+        assist = getattr(self, "_assist", None)
+        assist_status = getattr(self, "assist_status", "idle")
+        assist_name = getattr(assist, "name", None) or getattr(translator, "name", None)
+        running = assist is not None and assist_status != "idle"
         return {
             "stt": {"name": self.stt.name, "status": self.stt_status},
             "translator": {
@@ -133,6 +328,12 @@ class Engines:
                 "status": self.translator_status,
                 "model": getattr(translator, "current", None),
                 "modelError": getattr(translator, "model_error", None),
+            },
+            "assist": {
+                "name": assist_name,
+                "status": assist_status,
+                "model": getattr(assist, "current", None) if running else None,
+                "modelError": getattr(assist, "model_error", None) if running else None,
             },
             "languages": SUPPORTED_LANGS,
             "errors": self.errors,
@@ -197,7 +398,11 @@ def create_app(
             warm.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await warm
-            await engines.translator.close()
+            close = getattr(engines, "close", None)
+            if close is not None:
+                await close()
+            else:
+                await engines.translator.close()
 
     app_port = settings.port if port is None else port
     app = FastAPI(title="gs-dot-transcriptor", lifespan=lifespan)
@@ -296,22 +501,36 @@ def create_app(
             return JSONResponse(status_code=400, content={"error": f"unknown setting(s): {', '.join(unknown)}"})
 
         saved: SettingsStore = app.state.store
-        translator = app.state.engines.translator
+        engines = app.state.engines
+        translator = engines.translator
         changes = {key: body[key] for key in body if key in ALLOWED_KEYS}
+        if "assistModel" in changes and isinstance(changes["assistModel"], str):
+            if not changes["assistModel"].strip():
+                changes["assistModel"] = None
         try:
             validate_changes(changes)
         except ValueError as exc:
             return JSONResponse(status_code=400, content={"error": str(exc)})
 
+        model_values = [
+            changes[key]
+            for key in ("translatorModel", "assistModel")
+            if key in changes and changes[key] is not None
+        ]
+        if model_values:
+            try:
+                models_available = await translator.list_models()
+            except TranslationError as exc:
+                return JSONResponse(status_code=502, content={"error": f"translator unavailable: {exc}"})
+            for value in model_values:
+                if not any(
+                    f"{model.get('provider')}/{model.get('id')}" == value for model in models_available
+                ):
+                    return JSONResponse(status_code=400, content={"error": f"model not available: {value}"})
+
         if "translatorModel" in changes:
             value = changes["translatorModel"]
             if value is not None:
-                try:
-                    models_available = await translator.list_models()
-                except TranslationError as exc:
-                    return JSONResponse(status_code=502, content={"error": f"translator unavailable: {exc}"})
-                if not any(f"{model.get('provider')}/{model.get('id')}" == value for model in models_available):
-                    return JSONResponse(status_code=400, content={"error": f"model not available: {value}"})
                 provider, _, model_id = value.partition("/")
                 try:
                     await translator.set_model(provider, model_id)
@@ -320,6 +539,30 @@ def create_app(
             else:
                 try:
                     await translator.reset_model()
+                except TranslationError as exc:
+                    return JSONResponse(status_code=502, content={"error": str(exc)})
+            if hasattr(engines, "translator_model"):
+                engines.translator_model = value
+
+        assist_update: object = _UNSET
+        if "assistModel" in changes:
+            value = changes["assistModel"]
+            if value is not None:
+                assist_update = value
+            elif "translatorModel" in changes:
+                assist_update = changes["translatorModel"]
+            else:
+                current = getattr(engines, "translator_model", getattr(saved, "translator_model", None))
+                if current is None and getattr(saved, "translator_model", None) is not None:
+                    current = saved.translator_model
+                assist_update = current
+        elif "translatorModel" in changes and getattr(saved, "assist_model", None) is None:
+            assist_update = changes["translatorModel"]
+        if assist_update is not _UNSET:
+            sync_assist = getattr(engines, "set_assist_model", None)
+            if sync_assist is not None:
+                try:
+                    await sync_assist(assist_update)
                 except TranslationError as exc:
                     return JSONResponse(status_code=502, content={"error": str(exc)})
 
@@ -354,10 +597,12 @@ def create_app(
 
         app.state.clients.add(send)
         saved: SettingsStore = app.state.store
+        assist = engines.assist_driver() if hasattr(engines, "assist_driver") else None
         session = ListeningSession(
             settings=settings,
             stt=engines.stt,
             translator=engines.translator,
+            assist=assist,
             send=send,
             stt_status=lambda: engines.stt_status,
             profile=saved.profile,
