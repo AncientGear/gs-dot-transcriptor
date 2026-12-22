@@ -101,7 +101,7 @@
         <div class="panel-actions">
           <button type="button" class="icon" id="mini-toggle" aria-label="Escuchar / pausar" title="Escuchar / pausar">▶</button>
           <button type="button" class="icon" id="mini-stop" aria-label="Detener" title="Detener" disabled>■</button>
-          <button type="button" class="icon" id="btn-settings" aria-label="Ajustes: modelo y cuentas" title="Ajustes: modelo y cuentas" aria-expanded="false" aria-controls="settings">⚙</button>
+          <button type="button" class="icon" id="btn-settings" aria-label="Ajustes: modelo, cuentas y entrevista" title="Ajustes: modelo, cuentas y entrevista" aria-expanded="false" aria-controls="settings">⚙</button>
           <button type="button" class="icon" id="btn-hide" aria-label="Ocultar panel" title="Ocultar panel" hidden>⌄</button>
           <button type="button" class="icon" id="btn-pip" aria-label="Flotar sobre otras ventanas" title="Flotar sobre otras ventanas" hidden>⧉</button>
           <button type="button" class="icon" id="btn-copy" aria-label="Copiar todo" title="Copiar todo">⎘</button>
@@ -110,7 +110,7 @@
         </div>
       </header>
       <p class="auth" id="auth-panel" role="alert" hidden></p>
-      <div class="columns">
+      <div class="columns" id="columns">
         <section aria-labelledby="col-src">
           <h3 id="col-src">Transcripción <span class="tag" id="src-tag">auto</span></h3>
           <ol class="lines" id="lines-src" aria-live="polite"></ol>
@@ -120,13 +120,18 @@
           <h3 id="col-dst">Traducción <span class="tag" id="dst-tag">es</span></h3>
           <ol class="lines" id="lines-dst" aria-live="polite"></ol>
         </section>
+        <section id="help-section" aria-labelledby="col-help" hidden>
+          <h3 id="col-help">Ayuda <span class="tag" id="help-tag">es</span></h3>
+          <ol class="lines" id="lines-help" aria-live="polite"></ol>
+        </section>
       </div>
 
       <section class="settings" id="settings" hidden aria-labelledby="settings-title">
         <header class="settings-head">
-          <div class="tabs" role="tablist" aria-label="Ajustes">
+          <div class="tabs" id="settings-tabs" role="tablist" aria-label="Ajustes">
             <button type="button" class="tab" id="tab-model" role="tab" aria-selected="true" aria-controls="pane-model">Modelo</button>
             <button type="button" class="tab" id="tab-accounts" role="tab" aria-selected="false" aria-controls="pane-accounts">Cuentas</button>
+            <button type="button" class="tab" id="tab-interview" role="tab" aria-selected="false" aria-controls="pane-interview">Entrevista</button>
           </div>
           <h2 id="settings-title" class="sr-only">Ajustes</h2>
           <button type="button" class="icon" id="settings-close" aria-label="Cerrar ajustes">✕</button>
@@ -141,6 +146,24 @@
           <p class="accounts-note" id="accounts-note" hidden></p>
           <div class="accounts" id="accounts-list"></div>
           <p class="settings-error" id="accounts-error" role="alert" hidden></p>
+        </div>
+        <div class="pane" id="pane-interview" role="tabpanel" aria-labelledby="tab-interview" hidden>
+          <label class="interview-toggle" for="interview-enabled">
+            <input type="checkbox" id="interview-enabled" aria-describedby="interview-toggle-hint">
+            <span><strong>Modo entrevista</strong><small id="interview-toggle-hint">Detecta preguntas y muestra ayuda en la columna «Ayuda».</small></span>
+          </label>
+          <label class="field">Idioma de la respuesta
+            <select id="interview-lang">
+              <option value="es" selected>Español</option>
+              <option value="en">Inglés</option>
+            </select>
+          </label>
+          <label class="field">Mi perfil / CV (recomendado)
+            <textarea id="interview-profile" rows="8" maxlength="20000" placeholder="Pegá acá tu perfil o CV…"></textarea>
+          </label>
+          <p class="hint">Se usa como contexto para responder. Se guarda en el dot y no se registra en los logs.</p>
+          <button type="button" class="btn" id="interview-save">Guardar perfil</button>
+          <p class="settings-error" id="interview-error" role="alert" hidden></p>
         </div>
       </section>
     </div>

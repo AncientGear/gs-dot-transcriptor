@@ -22,12 +22,16 @@ const ui = {
   srcTag: $('src-tag'), dstTag: $('dst-tag'),
   pip: $('btn-pip'), copy: $('btn-copy'), clear: $('btn-clear'), close: $('btn-close'),
   settingsBtn: $('btn-settings'), hide: $('btn-hide'),
-  settings: $('settings'), settingsClose: $('settings-close'),
+  settings: $('settings'), settingsClose: $('settings-close'), settingsTabs: $('settings-tabs'),
   modelCurrent: $('model-current'), modelFilter: $('model-filter'),
   modelList: $('model-list'), settingsError: $('settings-error'),
-  tabModel: $('tab-model'), tabAccounts: $('tab-accounts'),
-  paneModel: $('pane-model'), paneAccounts: $('pane-accounts'),
+  tabModel: $('tab-model'), tabAccounts: $('tab-accounts'), tabInterview: $('tab-interview'),
+  paneModel: $('pane-model'), paneAccounts: $('pane-accounts'), paneInterview: $('pane-interview'),
   accountsList: $('accounts-list'), accountsNote: $('accounts-note'), accountsError: $('accounts-error'),
+  interviewEnabled: $('interview-enabled'), interviewLang: $('interview-lang'),
+  interviewProfile: $('interview-profile'), interviewSave: $('interview-save'),
+  interviewError: $('interview-error'),
+  columns: $('columns'), helpSection: $('help-section'), linesHelp: $('lines-help'), helpTag: $('help-tag'),
   authSetup: $('auth-setup'), authPanel: $('auth-panel'),
 };
 
@@ -54,6 +58,10 @@ let currentModel = null; // model object the engine reports right now
 let models = null; // last /api/models list
 const rows = new Map(); // segment id -> { src: <li>, dst: <li> }
 let partialRow = null; // { id, src: <li>, dst: <li> } the line being spoken
+let interview = false; // interview mode: «Ayuda» column + ask buttons
+let answerLang = 'es'; // language requested for help answers (es | en)
+let answerLangLoaded = false; // saved settings loaded (so config may override answerLang)
+const helpRows = new Map(); // segment id -> { node: <li>, state, data }
 
 // ---------------------------------------------------------------- access key (S2)
 // The daemon only talks to clients that hold its key. The browser gets it once
@@ -184,6 +192,14 @@ function onServer(msg) {
       // A new daemon session restarts line ids at 1: keep the old rows visible
       // but stop tracking them by id, or a new line would replace an old one.
       rows.clear();
+      resetInterviewSession();
+      if (answerLangLoaded) {
+        sendConfig();
+      } else {
+        // Keep the daemon's saved answer language until GET /api/settings loads it.
+        sendConfig({ includeAnswerLang: false });
+        refreshSavedSettings();
+      }
       // A reconnect is a new daemon session: the sign-in the old socket started is
       // cancelled server-side, so its flow must not linger in the UI (R4-002).
       if (authFlow) clearFlow();
@@ -221,8 +237,18 @@ function onServer(msg) {
     case 'translation':
       setTranslation(msg);
       break;
+    case 'assist_pending':
+      showHelpPending(msg.id);
+      break;
+    case 'assist':
+      showHelp(msg);
+      break;
+    case 'assist_skip':
+      skipHelp(msg.id);
+      break;
     case 'error':
       if (msg.scope === 'translate' && (msg.ids || msg.id != null)) markTranslationError(msg);
+      else if (msg.scope === 'assist') markHelpError(msg);
       else if (msg.scope === 'auth') showAccountsError(msg.message);
       else say(`Error: ${msg.message}`);
       if (msg.scope === 'stt' && msg.code) {
@@ -521,12 +547,23 @@ function setSource(kind, { persist = true } = {}) {
   renderDevices();
 }
 
+function sendConfig({ includeAnswerLang = true } = {}) {
+  const msg = {
+    type: 'config',
+    targetLang: ui.targetLang.value,
+    sourceLang: ui.sourceLang.value,
+    interview,
+  };
+  if (includeAnswerLang) msg.answerLang = answerLang;
+  send(msg);
+}
+
 function syncLangs() {
   ui.shellSourceLang.value = ui.sourceLang.value;
   ui.shellTargetLang.value = ui.targetLang.value;
   ui.srcTag.textContent = ui.sourceLang.value === 'auto' ? 'auto' : ui.sourceLang.value;
   ui.dstTag.textContent = ui.targetLang.value;
-  send({ type: 'config', targetLang: ui.targetLang.value, sourceLang: ui.sourceLang.value });
+  sendConfig();
 }
 
 for (const input of document.querySelectorAll('input[name="source"]')) {
@@ -665,6 +702,7 @@ async function refreshSavedSettings() {
     if (res.status === 401) { authFailed(); throw new Error('clave de acceso requerida'); }
     const data = await res.json();
     translatorModel = data.translatorModel ?? null;
+    applyInterviewSettings(data);
     updateModelLabel();
     renderModels();
   } catch (err) {
@@ -686,6 +724,7 @@ async function openSettings() {
   ui.settingsBtn.setAttribute('aria-expanded', 'true');
   ui.modelFilter.value = '';
   clearSettingsError();
+  clearInterviewError();
   selectTab('model');
   renderModels();
   await Promise.all([refreshModels(), refreshSavedSettings()]);
@@ -725,6 +764,33 @@ ui.settingsClose.addEventListener('click', closeSettings);
 ui.modelFilter.addEventListener('input', renderModels);
 ui.tabModel.addEventListener('click', () => selectTab('model'));
 ui.tabAccounts.addEventListener('click', () => selectTab('accounts'));
+if (ui.tabInterview) ui.tabInterview.addEventListener('click', () => selectTab('interview'));
+if (ui.settingsTabs) {
+  ui.settingsTabs.addEventListener('keydown', (e) => {
+    const index = TAB_LIST.findIndex((entry) => entry.tab === document.activeElement);
+    if (index < 0) return;
+    let next = null;
+    if (e.key === 'ArrowRight') next = (index + 1) % TAB_LIST.length;
+    else if (e.key === 'ArrowLeft') next = (index - 1 + TAB_LIST.length) % TAB_LIST.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = TAB_LIST.length - 1;
+    if (next == null) return;
+    e.preventDefault();
+    selectTab(TAB_LIST[next].id, { focusTab: true });
+  });
+}
+if (ui.interviewEnabled) {
+  ui.interviewEnabled.addEventListener('change', () => setInterview(ui.interviewEnabled.checked));
+}
+if (ui.interviewLang) {
+  ui.interviewLang.addEventListener('change', () => {
+    answerLang = ui.interviewLang.value === 'en' ? 'en' : 'es';
+    answerLangLoaded = true;
+    updateHelpLang();
+    sendConfig();
+  });
+}
+if (ui.interviewSave) ui.interviewSave.addEventListener('click', saveInterviewProfile);
 
 // ---------------------------------------------------------------- accounts («Cuentas», S3)
 // Sign-in happens inside the engine home the daemon reads, so the dot only
@@ -735,19 +801,28 @@ ui.tabAccounts.addEventListener('click', () => selectTab('accounts'));
 let authState = { providers: null, mode: null, home: null, error: null };
 let authFlow = null; // { providerId, node, prompt, done }
 
-function selectTab(which) {
-  const accounts = which === 'accounts';
-  ui.tabModel.setAttribute('aria-selected', String(!accounts));
-  ui.tabAccounts.setAttribute('aria-selected', String(accounts));
-  ui.tabModel.tabIndex = accounts ? -1 : 0;
-  ui.tabAccounts.tabIndex = accounts ? 0 : -1;
-  ui.paneModel.hidden = accounts;
-  ui.paneAccounts.hidden = !accounts;
-  if (accounts) {
+const TAB_LIST = [
+  { id: 'model', tab: ui.tabModel, pane: ui.paneModel },
+  { id: 'accounts', tab: ui.tabAccounts, pane: ui.paneAccounts },
+  { id: 'interview', tab: ui.tabInterview, pane: ui.paneInterview },
+].filter((entry) => entry.tab && entry.pane);
+
+function selectTab(which, { focusTab = false } = {}) {
+  const active = TAB_LIST.find((entry) => entry.id === which) ?? TAB_LIST[0];
+  if (!active) return;
+  for (const entry of TAB_LIST) {
+    const selected = entry === active;
+    entry.tab.setAttribute('aria-selected', String(selected));
+    entry.tab.tabIndex = selected ? 0 : -1;
+    entry.pane.hidden = !selected;
+  }
+  if (active.id === 'accounts') {
     clearAccountsError();
     renderAccounts();
     requestProviders();
   }
+  if (active.id === 'interview') clearInterviewError();
+  if (focusTab) active.tab.focus();
 }
 
 function requestProviders() {
@@ -1120,6 +1195,193 @@ function onAuthDone(msg) {
   requestProviders();
 }
 
+// ---------------------------------------------------------------- interview («Entrevista», S6)
+function updateHelpLang() {
+  if (ui.helpTag) ui.helpTag.textContent = answerLang;
+}
+
+function applyInterviewSettings(data) {
+  if (!ui.interviewProfile || !ui.interviewLang) return;
+  if (typeof data.profile === 'string') ui.interviewProfile.value = data.profile;
+  else if (data.profile == null) ui.interviewProfile.value = '';
+  const savedLang = data.answerLang === 'en' ? 'en' : data.answerLang === 'es' ? 'es' : null;
+  if (!savedLang) return;
+  ui.interviewLang.value = savedLang;
+  answerLangLoaded = true;
+  if (savedLang !== answerLang) {
+    answerLang = savedLang;
+    updateHelpLang();
+  }
+  sendConfig();
+}
+
+function clearInterviewError() {
+  if (!ui.interviewError) return;
+  ui.interviewError.textContent = '';
+  ui.interviewError.hidden = true;
+}
+
+function showInterviewError(message) {
+  if (!ui.interviewError) return;
+  ui.interviewError.textContent = message;
+  ui.interviewError.hidden = false;
+}
+
+async function saveInterviewProfile() {
+  if (authBlocked) return;
+  clearInterviewError();
+  const profile = ui.interviewProfile.value;
+  const lang = ui.interviewLang.value === 'en' ? 'en' : 'es';
+  ui.interviewSave.disabled = true;
+  try {
+    const res = await apiFetch('api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profile, answerLang: lang }),
+    });
+    if (res.status === 401) { authFailed(); throw new Error('clave de acceso requerida'); }
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || body.detail || body.message || `HTTP ${res.status}`);
+    if (typeof body.profile === 'string') ui.interviewProfile.value = body.profile;
+    if (body.answerLang === 'es' || body.answerLang === 'en') ui.interviewLang.value = body.answerLang;
+    answerLang = ui.interviewLang.value === 'en' ? 'en' : 'es';
+    answerLangLoaded = true;
+    updateHelpLang();
+    sendConfig();
+    say('Perfil de entrevista guardado.');
+  } catch (err) {
+    showInterviewError(err.message);
+  } finally {
+    ui.interviewSave.disabled = false;
+  }
+}
+
+function syncAskButton(row, id) {
+  if (!row?.src) return;
+  const existing = row.src.querySelector('.assist-ask');
+  const wanted = interview && Boolean(row.committed);
+  if (wanted && !existing) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'assist-ask';
+    button.textContent = 'Responder esto';
+    button.title = 'Pedir ayuda para esta línea';
+    button.addEventListener('click', () => send({ type: 'assist', id }));
+    row.src.append(button);
+    row.src.classList.add('has-ask');
+  } else if (!wanted) {
+    if (existing) existing.remove();
+    row.src.classList.remove('has-ask');
+  }
+}
+
+function setInterview(on) {
+  interview = Boolean(on);
+  if (ui.interviewEnabled) ui.interviewEnabled.checked = interview;
+  if (ui.columns) ui.columns.classList.toggle('interview', interview);
+  if (ui.helpSection) ui.helpSection.hidden = !interview;
+  for (const [id, row] of rows) syncAskButton(row, id);
+  sendConfig();
+}
+
+function resetInterviewSession() {
+  helpRows.clear();
+  if (ui.linesHelp) ui.linesHelp.replaceChildren();
+  if (ui.linesSrc) {
+    for (const button of ui.linesSrc.querySelectorAll('.assist-ask')) button.remove();
+    for (const row of ui.linesSrc.querySelectorAll('li.has-ask')) row.classList.remove('has-ask');
+  }
+}
+
+function ensureHelpRow(id) {
+  let entry = helpRows.get(id);
+  if (entry) return entry;
+  const node = document.createElement('li');
+  node.className = 'help-item';
+  node.dataset.id = id;
+  if (ui.linesHelp) ui.linesHelp.append(node);
+  entry = { node, state: 'pending', data: null };
+  helpRows.set(id, entry);
+  return entry;
+}
+
+function showHelpPending(id) {
+  if (!rows.has(id) || !ui.linesHelp) return;
+  const entry = ensureHelpRow(id);
+  entry.state = 'pending';
+  entry.data = null;
+  entry.node.className = 'help-item pending';
+  entry.node.replaceChildren();
+  const pending = document.createElement('p');
+  pending.className = 'help-pending';
+  pending.textContent = 'Buscando ayuda…';
+  entry.node.append(pending);
+  follow();
+}
+
+function showHelp(msg) {
+  const { id } = msg;
+  if (!rows.has(id) || !ui.linesHelp) return;
+  const entry = ensureHelpRow(id);
+  const points = Array.isArray(msg.points)
+    ? msg.points.filter((point) => typeof point === 'string' && point.trim())
+    : [];
+  const question = typeof msg.question === 'string' ? msg.question : '';
+  const answer = typeof msg.answer === 'string' ? msg.answer : '';
+  const node = entry.node;
+  node.className = 'help-item ready';
+  node.replaceChildren();
+  const heading = document.createElement('p');
+  heading.className = 'help-question';
+  heading.textContent = question;
+  node.append(heading);
+  if (points.length) {
+    const list = document.createElement('ul');
+    list.className = 'help-points';
+    for (const point of points) {
+      const item = document.createElement('li');
+      item.textContent = point;
+      list.append(item);
+    }
+    node.append(list);
+  }
+  const details = document.createElement('details');
+  details.className = 'help-details';
+  const summary = document.createElement('summary');
+  summary.textContent = 'Ver respuesta completa';
+  const body = document.createElement('p');
+  body.className = 'help-answer';
+  body.textContent = answer;
+  details.append(summary, body);
+  node.append(details);
+  entry.state = 'ready';
+  entry.data = { question, points, answer, lang: msg.lang || '', forced: Boolean(msg.forced) };
+  follow();
+}
+
+function skipHelp(id) {
+  const entry = helpRows.get(id);
+  if (!entry) return;
+  entry.node.remove();
+  helpRows.delete(id);
+}
+
+function markHelpError(msg) {
+  const { id } = msg;
+  if (!rows.has(id) || !ui.linesHelp) return;
+  const entry = ensureHelpRow(id);
+  const message = msg.message || 'No se pudo obtener la ayuda.';
+  entry.state = 'error';
+  entry.data = null;
+  entry.node.className = 'help-item failed';
+  entry.node.replaceChildren();
+  const line = document.createElement('p');
+  line.className = 'help-error';
+  line.textContent = message;
+  entry.node.append(line);
+  follow();
+}
+
 // ---------------------------------------------------------------- captions
 // A line lives in the DOM while it is being spoken ("partial": the stable
 // prefix in normal type plus the volatile tail dimmed) and turns into a
@@ -1174,6 +1436,8 @@ function addSegment({ id, text, lang }, { provisional = false } = {}) {
     existing.src.querySelector('.lang').textContent = langLabel(lang);
     existing.src.querySelector('.text').textContent = text;
     existing.src.classList.toggle('provisional', provisional);
+    if (!provisional) existing.committed = true;
+    syncAskButton(existing, id);
     follow();
     return;
   }
@@ -1190,9 +1454,11 @@ function addSegment({ id, text, lang }, { provisional = false } = {}) {
   dst.innerHTML = '<span class="lang"></span><span class="text"></span>';
   dst.querySelector('.lang').textContent = langLabel(ui.targetLang.value);
 
-  rows.set(id, { src, dst });
+  const row = { src, dst, committed: !provisional };
+  rows.set(id, row);
   ui.linesSrc.append(src);
   ui.linesDst.append(dst);
+  syncAskButton(row, id);
   follow();
 }
 
@@ -1249,23 +1515,37 @@ function markTranslationError(msg) {
 
 // Keep the newest line visible unless the reader scrolled up to re-read.
 function follow() {
-  for (const list of [ui.linesSrc, ui.linesDst]) {
+  for (const list of [ui.linesSrc, ui.linesDst, ui.linesHelp]) {
+    if (!list) continue;
     if (list.dataset.follow !== 'off') list.scrollTop = list.scrollHeight;
   }
 }
-for (const list of [ui.linesSrc, ui.linesDst]) {
+for (const list of [ui.linesSrc, ui.linesDst, ui.linesHelp]) {
+  if (!list) continue;
   list.addEventListener('scroll', () => {
     list.dataset.follow = list.scrollHeight - list.scrollTop - list.clientHeight < 80 ? 'on' : 'off';
   });
 }
 
+function helpText(entry) {
+  if (!entry || entry.state !== 'ready' || !entry.data) return '';
+  const { question, points, answer } = entry.data;
+  const parts = [];
+  if (question) parts.push(`Ayuda: ${question}`);
+  for (const point of points) parts.push(`• ${point}`);
+  if (answer) parts.push(`Respuesta: ${answer}`);
+  return parts.length ? `\n${parts.join('\n')}` : '';
+}
+
 function transcriptText() {
-  const lines = [...rows.values()].map(
-    ({ src, dst, folded }) =>
-      folded
-        ? src.querySelector('.text').textContent
-        : `${src.querySelector('.text').textContent}\n→ ${dst.querySelector('.text').textContent}`,
-  );
+  const lines = [];
+  for (const [id, { src, dst, folded }] of rows) {
+    const base = folded
+      ? src.querySelector('.text').textContent
+      : `${src.querySelector('.text').textContent}\n→ ${dst.querySelector('.text').textContent}`;
+    const help = interview ? helpText(helpRows.get(id)) : '';
+    lines.push(base + help);
+  }
   if (partialRow) {
     const spoken = partialRow.src.querySelector('.text').textContent;
     if (spoken.trim()) lines.push(`${spoken}\n→ …`);
@@ -1331,8 +1611,10 @@ ui.copy.addEventListener('click', async () => {
 ui.clear.addEventListener('click', () => {
   rows.clear();
   partialRow = null;
+  helpRows.clear();
   ui.linesSrc.replaceChildren();
   ui.linesDst.replaceChildren();
+  if (ui.linesHelp) ui.linesHelp.replaceChildren();
   ui.empty.hidden = false;
 });
 
@@ -1348,6 +1630,7 @@ setupShell();
 setSource(sourceKind, { persist: false });
 syncLangs();
 updateModelLabel();
+updateHelpLang();
 setState('idle');
 updateTransport();
 if (authBlocked && IS_SHELL && typeof window.gsDot?.requestKey === 'function') {

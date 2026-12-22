@@ -24,7 +24,7 @@ body {
   color: var(--text);
 }
 
-button, select, input { font: inherit; color: inherit; }
+button, select, input, textarea { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* ---------------------------------------------------------------- top bar */
@@ -179,7 +179,9 @@ body.pip .panel { block-size: 100dvh; }
 @media (prefers-reduced-motion: reduce) { .live[data-state="listening"] { animation: none; } }
 
 .columns { display: grid; grid-template-columns: 1fr 1fr; min-block-size: 0; }
+.columns.interview { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .columns section { display: grid; grid-template-rows: auto 1fr; min-block-size: 0; position: relative; }
+.columns section[hidden] { display: none; }
 .columns section + section { border-inline-start: 1px solid var(--line); }
 .columns h3 {
   margin: 0; padding: .5rem 1rem;
@@ -231,6 +233,49 @@ body.pip .panel { block-size: 100dvh; }
   text-align: center; color: var(--muted); pointer-events: none;
 }
 .empty[hidden] { display: none; }
+
+/* ---------------------------------------------------------------- interview help (S6) */
+/* Third «Ayuda» column only in interview mode. At ≤ 640 px the three columns
+   stack as scrollable rows (existing narrow breakpoint) so the panel stays
+   usable at its 420 px minimum width without horizontal scrolling. */
+.lines li.has-ask { row-gap: .25rem; }
+.lines .assist-ask {
+  grid-column: 2;
+  justify-self: start;
+  padding: .15rem .45rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line); border-radius: 8px;
+  color: var(--muted);
+  font-size: .7rem; line-height: 1.35;
+  cursor: pointer;
+}
+.lines .assist-ask:hover { color: var(--text); border-color: var(--accent); }
+#lines-help { font-size: .95rem; }
+#lines-help .help-item {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: .35rem;
+  padding: .55rem .65rem;
+  border: 1px solid var(--line); border-radius: 10px;
+  background: color-mix(in oklab, var(--surface-2) 45%, transparent);
+}
+#lines-help .help-pending { margin: 0; color: var(--muted); font-style: italic; font-size: .85rem; }
+#lines-help .help-question {
+  margin: 0; color: var(--text); font-weight: 600;
+  font-size: .9rem; line-height: 1.35; overflow-wrap: anywhere;
+}
+#lines-help .help-points {
+  margin: 0; padding-inline-start: 1.1rem; list-style: disc;
+  display: grid; gap: .15rem;
+  color: var(--muted); font-size: .85rem; line-height: 1.35;
+}
+#lines-help .help-points li { display: list-item; grid-template-columns: none; gap: 0; }
+#lines-help .help-details { margin: 0; }
+#lines-help .help-details summary { cursor: pointer; color: var(--accent); font-size: .8rem; }
+#lines-help .help-answer {
+  margin: .35rem 0 0; color: var(--text);
+  font-size: .82rem; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+#lines-help .help-item.failed { border-color: var(--bad); }
+#lines-help .help-error { margin: 0; color: var(--bad); font-size: .82rem; line-height: 1.35; overflow-wrap: anywhere; }
 
 /* ---------------------------------------------------------------- settings (model picker) */
 /* Lives inside the panel, not in a second popover: in the overlay window there is
@@ -335,6 +380,20 @@ body.pip .panel { block-size: 100dvh; }
 .account-cancel { justify-self: start; padding: .25rem .55rem; font-size: .75rem; }
 .account-cancel:disabled { opacity: .55; cursor: default; }
 
+/* ---------------------------------------------------------------- interview settings (S6) */
+#pane-interview { overflow-y: auto; overscroll-behavior: contain; }
+.interview-toggle { display: flex; align-items: flex-start; gap: .5rem; cursor: pointer; }
+.interview-toggle input { accent-color: var(--accent); margin-block-start: .2rem; }
+.interview-toggle span { display: grid; gap: .15rem; font-size: .88rem; }
+.interview-toggle small { color: var(--muted); font-size: .78rem; line-height: 1.35; }
+#pane-interview textarea {
+  inline-size: 100%; min-block-size: 8rem;
+  padding: .5rem .6rem;
+  background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px;
+  color: var(--text); font-size: .85rem; line-height: 1.4; resize: vertical;
+}
+#pane-interview .btn { justify-self: start; padding: .4rem .75rem; font-size: .85rem; }
+
 /* ---------------------------------------------------------------- desktop shell (?shell=desktop) */
 /* The Electron window *is* the panel: no page chrome, no popover, and a header
    that doubles as the drag handle of the frameless window. */
@@ -360,6 +419,7 @@ body.shell .settings { padding-block-start: .35rem; }
 
 @media (max-width: 640px) {
   .columns { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; }
+  .columns.interview { grid-template-columns: 1fr; grid-template-rows: repeat(3, minmax(0, 1fr)); }
   .columns section + section { border-inline-start: 0; border-block-start: 1px solid var(--line); }
   .engines { display: none; }
 }
