@@ -415,7 +415,11 @@ body.shell .head-controls { display: flex; order: 3; inline-size: 100%; }
 body.shell .panel-actions .icon { inline-size: 1.75rem; block-size: 1.75rem; }
 body.shell .columns h3 { padding: .35rem .6rem; }
 body.shell .lines { padding: 0 .6rem .6rem; font-size: .95rem; gap: .45rem; }
-body.shell .settings { padding-block-start: .35rem; }
+/* Drag regions ignore z-index: without no-drag here, the header under the settings
+   view swallows the clicks on its tabs. Its own header moves the window instead. */
+body.shell .settings { padding-block-start: .35rem; -webkit-app-region: no-drag; }
+body.shell .settings-head { -webkit-app-region: drag; }
+body.shell .settings-head button { -webkit-app-region: no-drag; }
 
 @media (max-width: 640px) {
   .columns { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; }
