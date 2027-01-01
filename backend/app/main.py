@@ -505,6 +505,9 @@ def create_app(
             reply = await engines.complete_assist(cv.build_profile_prompt(text), timeout_s=cv.PROFILE_TIMEOUT_S)
         except TranslationError as exc:
             return JSONResponse(status_code=502, content={"error": f"El modelo no pudo leer el CV: {exc}"})
+        except Exception as exc:
+            log.error("the help engine failed while reading a CV: %s", type(exc).__name__)
+            return JSONResponse(status_code=502, content={"error": "El motor de la ayuda falló. Probá de nuevo."})
         finally:
             await engines.release_assist()
         profile = cv.clean_profile(reply)

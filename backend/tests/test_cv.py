@@ -1,7 +1,7 @@
 """CV upload: PDF text -> the help model -> profile text for the user to review."""
 
-import asyncio
 import io
+import logging
 
 import pytest
 from fastapi.testclient import TestClient
@@ -119,15 +119,51 @@ def test_a_scanned_pdf_says_it_has_no_text(client, engines):
     assert engines.prompts == []
 
 
-def test_a_password_protected_pdf_says_so(client, engines):
+def encrypted(user_password, algorithm):
     writer = PdfWriter(clone_from=PdfReader(io.BytesIO(make_pdf("Ana"))))
-    writer.encrypt("secret", algorithm="RC4-128")
+    writer.encrypt(user_password, owner_password="owner", algorithm=algorithm)
     out = io.BytesIO()
     writer.write(out)
-    res = upload(client, out.getvalue())
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("algorithm", ["RC4-128", "AES-128", "AES-256"])
+def test_a_password_protected_pdf_says_so(client, engines, algorithm):
+    res = upload(client, encrypted("secret", algorithm))
     assert res.status_code == 400
     assert "contraseña" in res.json()["error"]
     assert engines.prompts == []
+
+
+@pytest.mark.parametrize("algorithm", ["RC4-128", "AES-128", "AES-256"])
+def test_a_pdf_that_opens_without_a_password_is_read(client, engines, algorithm):
+    assert upload(client, encrypted("", algorithm)).status_code == 200
+    assert "Ana" in engines.prompts[0]
+
+
+def test_a_damaged_pdf_never_leaks_cv_text_to_the_log(client, caplog):
+    caplog.set_level(logging.DEBUG)
+    base = make_pdf("Ana CONFIDENTIALJOB")
+    at = base.index(b"CONFIDENTIALJOB")
+    for pos in range(at - 120, at + 60):
+        for char in (b"<", b"/", b")", b"x", b"\0"):
+            assert upload(client, base[:pos] + char + base[pos + 1 :]).status_code in (200, 400)
+    assert "CONFIDENTIALJOB" not in caplog.text
+
+
+def test_rejects_more_pages_than_it_reads(client, engines, monkeypatch):
+    monkeypatch.setattr(cv, "MAX_PAGES", 2)
+    assert upload(client, make_pdf("a", "b")).status_code == 200
+    res = upload(client, make_pdf("a", "b", "c"))
+    assert res.status_code == 400 and "2 páginas" in res.json()["error"]
+    assert len(engines.prompts) == 1
+
+
+def test_an_unexpected_engine_error_is_still_a_json_502(client, engines):
+    engines.reply = OSError("spawn failed")
+    res = upload(client, make_pdf("Ana"))
+    assert res.status_code == 502 and res.json()["error"]
+    assert engines.users == ["acquire", "release"]
 
 
 def test_rejects_a_file_over_the_limit(client, engines, monkeypatch):

@@ -8,6 +8,7 @@ it like any other profile text.
 from __future__ import annotations
 
 import io
+import logging
 import re
 
 from pypdf import PdfReader
@@ -18,6 +19,9 @@ MAX_PDF_BYTES = 10 * 1024 * 1024
 MAX_PAGES = 30
 MAX_TEXT_CHARS = 60_000
 PROFILE_TIMEOUT_S = 180.0  # a whole profile takes longer than one caption line
+
+# pypdf quotes raw file bytes in its warnings: CV text must never reach the log.
+logging.getLogger("pypdf").setLevel(logging.CRITICAL + 1)
 
 _FENCE_RE = re.compile(r"\A```[\w-]*\n(.*?)\n?```\Z", re.S)
 
@@ -33,11 +37,14 @@ def extract_pdf_text(data: bytes) -> str:
         reader = PdfReader(io.BytesIO(data))
         # Many PDFs are encrypted with an empty password: those open normally.
         locked = reader.is_encrypted and not reader.decrypt("")
-        pages = [] if locked else [page.extract_text() or "" for page in reader.pages[:MAX_PAGES]]
+        too_long = not locked and len(reader.pages) > MAX_PAGES
+        pages = [] if locked or too_long else [page.extract_text() or "" for page in reader.pages]
     except Exception as exc:  # pypdf raises many types on damaged files
         raise CvError("No pude leer el PDF: está dañado o usa un formato no soportado.") from exc
     if locked:
         raise CvError("El PDF tiene contraseña. Subí una copia sin contraseña.")
+    if too_long:
+        raise CvError(f"El PDF tiene más de {MAX_PAGES} páginas. Subí una versión más corta.")
     text = "\n\n".join(page.strip() for page in pages if page.strip())
     if not text:
         raise CvError("El PDF no tiene texto (¿está escaneado?). Exportalo desde el editor o pegá el texto.")
