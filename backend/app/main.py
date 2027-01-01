@@ -15,7 +15,7 @@ from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import auth
+from . import auth, cv
 from .accounts import Accounts
 from .auth_helper import AuthClient
 from .config import SUPPORTED_LANGS, settings
@@ -199,9 +199,11 @@ class Engines:
         async with self._assist_lock:
             return await self._start_assist_locked()
 
-    async def complete_assist(self, prompt: str) -> str:
+    async def complete_assist(self, prompt: str, *, timeout_s: float | None = None) -> str:
         engine = await self.ensure_assist()
-        return await engine.complete(prompt)
+        if timeout_s is None:
+            return await engine.complete(prompt)
+        return await engine.complete(prompt, timeout_s=timeout_s)
 
     async def set_assist_model(self, desired: str | None) -> None:
         """Apply a model live to the assist engine when it is running (S8)."""
@@ -483,6 +485,32 @@ def create_app(
         except TranslationError as exc:
             payload["error"] = str(exc)
         return JSONResponse(payload)
+
+    @app.post("/api/profile/pdf")
+    async def profile_from_pdf(request: Request) -> JSONResponse:
+        """Read a CV with the help model. Returns the text; saving stays with the user."""
+        data = bytearray()
+        async for chunk in request.stream():
+            data += chunk
+            if len(data) > cv.MAX_PDF_BYTES:
+                limit = cv.MAX_PDF_BYTES // (1024 * 1024)
+                return JSONResponse(status_code=413, content={"error": f"El PDF supera los {limit} MB."})
+        try:
+            text = await asyncio.to_thread(cv.extract_pdf_text, bytes(data))
+        except cv.CvError as exc:
+            return JSONResponse(status_code=400, content={"error": str(exc)})
+        engines = app.state.engines
+        engines.acquire_assist()
+        try:
+            reply = await engines.complete_assist(cv.build_profile_prompt(text), timeout_s=cv.PROFILE_TIMEOUT_S)
+        except TranslationError as exc:
+            return JSONResponse(status_code=502, content={"error": f"El modelo no pudo leer el CV: {exc}"})
+        finally:
+            await engines.release_assist()
+        profile = cv.clean_profile(reply)
+        if not profile:
+            return JSONResponse(status_code=502, content={"error": "El modelo no devolvió ningún perfil."})
+        return JSONResponse({"profile": profile})
 
     @app.get("/api/settings")
     async def get_settings() -> JSONResponse:

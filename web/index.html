@@ -164,6 +164,11 @@
             </select>
           </label>
           <p class="hint">La ayuda usa su propio proceso y modelo; por defecto sigue al de traducción.</p>
+          <div class="cv-upload">
+            <button type="button" class="btn" id="interview-cv">Subir CV en PDF</button>
+            <input type="file" id="interview-cv-file" accept="application/pdf,.pdf" hidden>
+            <span class="hint" id="interview-cv-status" role="status">El modelo de la ayuda lo lee y completa tu perfil.</span>
+          </div>
           <label class="field">Mi perfil / CV (recomendado)
             <textarea id="interview-profile" rows="8" maxlength="20000" placeholder="Pegá acá tu perfil o CV…"></textarea>
           </label>

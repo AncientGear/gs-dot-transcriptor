@@ -32,6 +32,7 @@ const ui = {
   interviewModel: $('interview-model'),
   interviewProfile: $('interview-profile'), interviewSave: $('interview-save'),
   interviewError: $('interview-error'),
+  interviewCv: $('interview-cv'), interviewCvFile: $('interview-cv-file'), interviewCvStatus: $('interview-cv-status'),
   columns: $('columns'), helpSection: $('help-section'), linesHelp: $('lines-help'), helpTag: $('help-tag'),
   authSetup: $('auth-setup'), authPanel: $('auth-panel'),
 };
@@ -833,6 +834,15 @@ if (ui.interviewLang) {
   });
 }
 if (ui.interviewSave) ui.interviewSave.addEventListener('click', saveInterviewProfile);
+if (ui.interviewProfile) ui.interviewProfile.addEventListener('input', () => { profileDraft = true; });
+if (ui.interviewCv && ui.interviewCvFile) {
+  ui.interviewCv.addEventListener('click', () => ui.interviewCvFile.click());
+  ui.interviewCvFile.addEventListener('change', () => {
+    const [file] = ui.interviewCvFile.files;
+    ui.interviewCvFile.value = ''; // picking the same file again must fire change
+    if (file) readCv(file);
+  });
+}
 if (ui.interviewModel) {
   ui.interviewModel.addEventListener('change', () => applyAssistModel(ui.interviewModel.value));
 }
@@ -1247,7 +1257,8 @@ function updateHelpLang() {
 
 function applyInterviewSettings(data) {
   if (!ui.interviewProfile || !ui.interviewLang) return;
-  if (typeof data.profile === 'string') ui.interviewProfile.value = data.profile;
+  if (readingCv || profileDraft) { /* keep the unsaved text */ }
+  else if (typeof data.profile === 'string') ui.interviewProfile.value = data.profile;
   else if (data.profile == null) ui.interviewProfile.value = '';
   const savedLang = data.answerLang === 'en' ? 'en' : data.answerLang === 'es' ? 'es' : null;
   if (!savedLang) return;
@@ -1297,6 +1308,38 @@ async function applyAssistModel(value) {
   }
 }
 
+let readingCv = false;
+let profileDraft = false; // unsaved text: reopening the settings must not overwrite it
+
+// The text lands in the textarea only: the user reviews it and saves it.
+async function readCv(file) {
+  if (authBlocked || readingCv) return;
+  clearInterviewError();
+  readingCv = true;
+  const controls = [ui.interviewCv, ui.interviewSave, ui.interviewProfile];
+  for (const control of controls) control.disabled = true;
+  ui.interviewCvStatus.textContent = `Leyendo ${file.name}… puede tardar un minuto.`;
+  try {
+    const res = await apiFetch('api/profile/pdf', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/pdf' },
+      body: file,
+    });
+    if (res.status === 401) { authFailed(); throw new Error('clave de acceso requerida'); }
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || body.detail || `HTTP ${res.status}`);
+    ui.interviewProfile.value = body.profile;
+    profileDraft = true;
+    ui.interviewCvStatus.textContent = 'Listo. Revisá el texto y tocá «Guardar perfil».';
+  } catch (err) {
+    ui.interviewCvStatus.textContent = 'No se cambió tu perfil.';
+    showInterviewError(err.message);
+  } finally {
+    readingCv = false;
+    for (const control of controls) control.disabled = false;
+  }
+}
+
 async function saveInterviewProfile() {
   if (authBlocked) return;
   clearInterviewError();
@@ -1312,12 +1355,14 @@ async function saveInterviewProfile() {
     if (res.status === 401) { authFailed(); throw new Error('clave de acceso requerida'); }
     const body = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(body.error || body.detail || body.message || `HTTP ${res.status}`);
+    profileDraft = false;
     if (typeof body.profile === 'string') ui.interviewProfile.value = body.profile;
     if (body.answerLang === 'es' || body.answerLang === 'en') ui.interviewLang.value = body.answerLang;
     answerLang = ui.interviewLang.value === 'en' ? 'en' : 'es';
     answerLangLoaded = true;
     updateHelpLang();
     sendConfig();
+    if (ui.interviewCvStatus) ui.interviewCvStatus.textContent = 'Perfil guardado.';
     say('Perfil de entrevista guardado.');
   } catch (err) {
     showInterviewError(err.message);

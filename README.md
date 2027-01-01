@@ -231,6 +231,9 @@ Para entrevistas en vivo: **⚙ → Entrevista** activa el modo, elige el idioma
 el **modelo de la ayuda** y guarda tu **perfil o CV** (hasta 20 000 caracteres, en `settings.json`; nunca va a los
 logs).
 
+- **«Subir CV en PDF»** (hasta 10 MB y 30 páginas) completa el perfil: el dot extrae el texto del PDF y el modelo de la
+  ayuda lo resume, sin teléfonos ni direcciones. Revisalo y tocá **«Guardar perfil»**; el PDF no se guarda. El texto
+  del CV se envía al proveedor de ese modelo. Un PDF escaneado (sólo imágenes) o con contraseña no sirve: pegá el texto.
 - Cada línea **final** de la transcripción va a un **motor propio para la ayuda** (Pi / Gentle Shell), separado del
   de traducción, con tu perfil y las últimas líneas de la conversación como contexto. El modelo contesta un JSON
   estricto que dice si es una pregunta.
@@ -526,6 +529,7 @@ archivos de la UI también, porque no llevan ningún secreto (la clave llega por
 | `POST /auth/proof` | `{"nonce":"…"}` (16 a 512 caracteres) → `{"algorithm":"hmac-sha256","proof":"…"}`, donde `proof` es `HMAC-SHA256(clave, "gs-dot/server-proof/v1:" + nonce)`; sin clave y con la misma lista de orígenes. Lo usa la app de escritorio antes de mandar la clave |
 | `GET /api/status` | Estado de los motores `stt`, `translator` y `assist` (este último `idle` si no se levantó), modelo actual y `modelError` de cada uno |
 | `GET /api/models` | `{current, models:[{provider,id,name,...}]}` |
+| `POST /api/profile/pdf` | Cuerpo: el PDF. Responde `{profile}` con el perfil que armó el modelo de la ayuda, sin guardarlo. 400 si no se puede leer, 413 si supera 10 MB, 502 si falla el motor |
 | `GET` / `PUT /api/settings` | `{translatorModel, assistModel, profile, answerLang}`; `assistModel` vacío o `null` = mismo que la traducción. Un modelo que no está disponible o una clave desconocida devuelven 400 y no se guarda nada |
 
 ## Limitaciones conocidas

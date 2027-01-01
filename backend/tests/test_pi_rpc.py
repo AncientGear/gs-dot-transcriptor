@@ -159,3 +159,10 @@ async def test_loop_shutdown_with_a_running_unclosed_engine_does_not_hang():
         await proc.wait()
         pytest.fail("asyncio shutdown hung waiting for a live engine at interpreter exit")
     assert proc.returncode == 0, err.decode("utf-8", "replace")
+
+
+async def test_completion_can_outlast_the_translation_timeout(translator):
+    translator._timeout_s = 0.0
+    with pytest.raises(TranslationError, match="timed out"):
+        await translator.complete("assist prompt")
+    assert await translator.complete("assist prompt", timeout_s=5)

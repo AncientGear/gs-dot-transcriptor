@@ -224,7 +224,7 @@ class PiRpcTranslator:
         prompt = build_prompt(text, target_lang=target_lang, source_lang=source_lang, context=context)
         return await self._run_engine(prompt, on_delta=on_delta, timeout_label="translation")
 
-    async def complete(self, prompt: str) -> str:
+    async def complete(self, prompt: str, *, timeout_s: float | None = None) -> str:
         """One generic completion through the same engine and lock as translation (S4).
 
         Both requests serialise on ``_run_lock``; the engine handles them one at a
@@ -233,9 +233,12 @@ class PiRpcTranslator:
         """
         if not prompt.strip():
             return ""
-        return await self._run_engine(prompt, on_delta=None, timeout_label="completion")
+        return await self._run_engine(prompt, on_delta=None, timeout_label="completion", timeout_s=timeout_s)
 
-    async def _run_engine(self, prompt: str, *, on_delta: OnDelta | None, timeout_label: str) -> str:
+    async def _run_engine(
+        self, prompt: str, *, on_delta: OnDelta | None, timeout_label: str, timeout_s: float | None = None
+    ) -> str:
+        limit = self._timeout_s if timeout_s is None else timeout_s
         async with self._run_lock:
             await self._ensure_running()
             if self._since_reset >= self._reset_every:
@@ -243,7 +246,7 @@ class PiRpcTranslator:
                 await self._command_rpc({"type": "new_session"})
                 self._since_reset = 0
             try:
-                result = await asyncio.wait_for(self._run_prompt(prompt, on_delta), timeout=self._timeout_s)
+                result = await asyncio.wait_for(self._run_prompt(prompt, on_delta), timeout=limit)
             except asyncio.TimeoutError as exc:
                 with contextlib.suppress(Exception):
                     await self._command_rpc({"type": "abort"}, timeout=5)

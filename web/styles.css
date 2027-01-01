@@ -392,6 +392,7 @@ body.pip .panel { block-size: 100dvh; }
   background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px;
   color: var(--text); font-size: .85rem; line-height: 1.4; resize: vertical;
 }
+.cv-upload { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
 #pane-interview .btn { justify-self: start; padding: .4rem .75rem; font-size: .85rem; }
 
 /* ---------------------------------------------------------------- desktop shell (?shell=desktop) */
