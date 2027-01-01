@@ -754,7 +754,7 @@ if command -v script >/dev/null 2>&1 && script -qec true /dev/null >/dev/null 2>
 	docker_stub "$MP"
 	out=$(printf '\n\n\n\n\n\n\n\n' | \
 		script -qec "env HOME='$H' PATH='$MP:$H/.local/bin' STUB_LOG='$H/stub.log' STUB_DOCKER_INFO=ok '$H/.local/bin/gs-transcriptor' --reconfigure" /dev/null 2>&1 | tr -d '\r') || fail "wizard with gentle-shell failed: $out"
-	assert_contains "$out" "gs-transcriptor: modo por defecto: daemon (gentle-shell está en PATH)" "wizard explains gentle-shell daemon default"
+	assert_contains "$out" "gs-transcriptor: modo por defecto: daemon (encontré gentle-shell)" "wizard explains gentle-shell daemon default"
 	assert_file_contains "$H/.config/gs-transcriptor/install.env" "MODE=daemon" "wizard gentle-shell saved daemon"
 	H=$(new_home t5-wizard-docker)
 	run_install "$H" >/dev/null
@@ -762,7 +762,7 @@ if command -v script >/dev/null 2>&1 && script -qec true /dev/null >/dev/null 2>
 	docker_stub "$MP"
 	out=$(printf '\n\n\n\n\n\n\n\n' | \
 		script -qec "env HOME='$H' PATH='$MP:$H/.local/bin' STUB_LOG='$H/stub.log' STUB_DOCKER_INFO=ok '$H/.local/bin/gs-transcriptor' --reconfigure" /dev/null 2>&1 | tr -d '\r') || fail "wizard with docker failed: $out"
-	assert_contains "$out" "gs-transcriptor: modo por defecto: docker (Docker está corriendo y gentle-shell no está en PATH)" "wizard explains docker default"
+	assert_contains "$out" "gs-transcriptor: modo por defecto: docker (Docker está corriendo y no encontré gentle-shell)" "wizard explains docker default"
 	assert_file_contains "$H/.config/gs-transcriptor/install.env" "MODE=docker" "wizard docker saved docker"
 	H=$(new_home t5-wizard-fallback)
 	run_install "$H" >/dev/null

@@ -1,6 +1,6 @@
 # shellcheck shell=sh
 # Local Pi engine + Cuentas helper SDK installed inside the app (S7, T5).
-# Used only when gentle-shell is not on PATH.
+# Used only when gentle-shell is not found (PATH or ~/.gentle-shell/bin).
 
 # Same exact version gentle-shell 5.1.0 wraps (Dockerfile) and auth-helper
 # pins (auth-helper/package.json, src/sdk.js), so the helper and RPC engine

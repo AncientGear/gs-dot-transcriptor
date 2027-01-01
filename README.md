@@ -34,7 +34,7 @@ Además:
   `$GS_TRANSCRIPTOR_HOME/logs/npm-install.log` y un error en español si falta o falla).
 - Si no encuentra `gentle-shell` en `PATH` ni en `~/.gentle-shell/bin`, instala el motor Pi local
   (`@earendil-works/pi-coding-agent` 1.8.0) en `$GS_TRANSCRIPTOR_HOME/engine/node_modules` y crea su home privado
-  `engine/home` (`0700`). Con `gentle-shell` en `PATH` no instala motor: usa el tuyo.
+  `engine/home` (`0700`). Si lo encuentra no instala motor: usa el tuyo.
 - Crea la entrada del menú: en Linux
   `${XDG_DATA_HOME:-~/.local/share}/applications/gs-transcriptor.desktop` (`Name=GS Transcriptor`,
   `Exec=env GS_TRANSCRIPTOR_LAUNCHER=menu <enlace>`, `Icon=<app>/desktop/assets/gs-transcriptor.png`, sin terminal);
@@ -51,7 +51,7 @@ Para correr desde el código fuente, con la app de escritorio incluida, seguí [
 | **Node.js 22+ y `npm`** | Instalar la app de escritorio (Electron); Node 22+ es requisito también del ayudante de Cuentas, y sin `gentle-shell` se usa además para instalar el motor Pi local. |
 | **`python3` 3.10+** | Modo daemon: el lanzador crea `$GS_TRANSCRIPTOR_HOME/venv` e instala `backend/requirements.txt` la primera vez (más `requirements-gpu.txt` si Whisper usa GPU). |
 | **Docker + Docker Compose v2** (`docker compose`, daemon corriendo) | Modo docker. La imagen es `ghcr.io/ancientgear/gs-dot` (tag `GS_TRANSCRIPTOR_IMAGE`, por defecto `latest`; con GPU `<tag>-gpu`): se descarga, no se compila. Usa `curl` para esperar `/health`. |
-| **`gentle-shell` (opcional)** | Si está en `PATH`, el motor de traducción es `gentle-shell --` (tus cuentas y tu home, `claude-bridge` incluido) y el modo por defecto del asistente es `daemon`. Si no está, se instala el Pi local y las cuentas viven en `engine/home`. |
+| **`gentle-shell` (opcional)** | Si está en `PATH` o en `~/.gentle-shell/bin`, el motor de traducción es `gentle-shell --` (tus cuentas y tu home, `claude-bridge` incluido) y el modo por defecto del asistente es `daemon`. Si no está, se instala el Pi local y las cuentas viven en `engine/home`. |
 | **GPU NVIDIA (opcional, sólo Linux)** | Con `nvidia-smi -L` funcionando, `--gpu auto` la detecta y `--gpu on` la fuerza; en macOS `on` avisa y usa CPU. Sin GPU, Whisper corre en CPU. En modo docker la GPU necesita `nvidia-container-toolkit` y un runtime `nvidia` visible en `docker info`. |
 | **Para descargar** | `git`, o `curl` + `tar` si no hay `git` (o `GS_TRANSCRIPTOR_SOURCE=<dir>` para instalar desde un checkout local). |
 
@@ -74,12 +74,12 @@ Para correr desde el código fuente, con la app de escritorio incluida, seguí [
   ejecución con `docker compose stop`, conservando volúmenes y configuración). Si ya había un daemon o contenedor
   corriendo, la app se le adjunta y no lo detiene al salir; una segunda instancia de la app enfoca la existente.
 
-**Modo por defecto del asistente:** con `gentle-shell` en `PATH` → `daemon`; si no, con Docker instalado y corriendo
+**Modo por defecto del asistente:** si encuentra `gentle-shell` → `daemon`; si no, con Docker instalado y corriendo
 (`docker info`) → `docker`; si no → `daemon` con el Pi local. El asistente imprime una línea explicando la elección.
 `--mode` la pisa.
 
 Defaults del asistente: GPU `auto`; puerto `4318`; idioma de origen `auto`; idioma de destino `es`; motor
-`gentle-shell --` si está en `PATH`, si no el Pi local (`$GS_TRANSCRIPTOR_HOME/engine/node_modules/.bin/pi`), si no
+`gentle-shell --` si lo encuentra, si no el Pi local (`$GS_TRANSCRIPTOR_HOME/engine/node_modules/.bin/pi`), si no
 `none`; modelo Whisper `small` cuando la GPU queda habilitada y `base` cuando no.
 
 ### Menú de aplicaciones

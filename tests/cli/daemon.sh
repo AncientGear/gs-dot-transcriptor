@@ -643,4 +643,30 @@ fi
 assert_eq "$(cat "$H/engine-path.log")" "$H/.gentle-shell/bin/gentle-shell" "the app finds the bundled gentle-shell"
 pass "a bundled gentle-shell outside PATH is detected and reaches the app"
 
+# A non-executable bundled gentle-shell is ignored.
+reset_scenario
+H=$(new_home bundled-nonexec)
+mkdir -p "$H/.gentle-shell/bin"
+printf '#!/bin/sh\nexit 0\n' >"$H/.gentle-shell/bin/gentle-shell"
+chmod 644 "$H/.gentle-shell/bin/gentle-shell"
+run_install "$H" >/dev/null
+STUB_PATH_BASE="/usr/bin:/bin" run_gs "$H" --reconfigure --mode daemon --gpu off --port 4524 --whisper-model base </dev/null >/dev/null 2>"$TMP_ROOT/err" ||
+	fail "non-executable bundled reconfigure failed: $(cat "$TMP_ROOT/err")"
+assert_file_contains "$H/.config/gs-transcriptor/install.env" "ENGINE=none" "a non-executable bundled gentle-shell is ignored"
+pass "a non-executable bundled gentle-shell is ignored"
+
+# A gentle-shell on PATH wins over the bundled one.
+reset_scenario
+H=$(new_home bundled-and-path)
+mkdir -p "$H/.gentle-shell/bin"
+printf '#!/bin/sh\nexit 0\n' >"$H/.gentle-shell/bin/gentle-shell"
+chmod +x "$H/.gentle-shell/bin/gentle-shell"
+run_install "$H" >/dev/null
+install_electron_stub "$H"
+printf '#!/bin/sh\ncommand -v gentle-shell >"$HOME/engine-path.log"\nexit 0\n' >"$H/.local/share/gs-transcriptor/app/desktop/node_modules/.bin/electron"
+STUB_PATH_BASE="$GENTLE_BIN:/usr/bin:/bin" run_gs "$H" --reconfigure --mode daemon --gpu off --port 4525 --whisper-model base </dev/null >/dev/null 2>&1 || fail "bundled-and-path reconfigure failed"
+STUB_PATH_BASE="$GENTLE_BIN:/usr/bin:/bin" run_gs "$H" </dev/null >/dev/null 2>&1 || fail "bundled-and-path launch failed"
+assert_eq "$(cat "$H/engine-path.log")" "$GENTLE_BIN/gentle-shell" "gentle-shell on PATH wins over the bundled one"
+pass "gentle-shell on PATH wins over the bundled one"
+
 printf 'all tests passed\n'

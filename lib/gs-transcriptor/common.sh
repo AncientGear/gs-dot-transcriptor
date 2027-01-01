@@ -1,7 +1,7 @@
 # shellcheck shell=sh
 # Shared configuration and helpers for the gs-transcriptor CLI (T1, T5).
 
-GS_TRANSCRIPTOR_VERSION="0.3.0"
+GS_TRANSCRIPTOR_VERSION="0.4.0"
 GS_TRANSCRIPTOR_HOME="${GS_TRANSCRIPTOR_HOME:-$HOME/.local/share/gs-transcriptor}"
 GS_TRANSCRIPTOR_APP_DIR="$GS_TRANSCRIPTOR_HOME/app"
 GS_TRANSCRIPTOR_BIN_DIR="${GS_TRANSCRIPTOR_BIN_DIR:-$HOME/.local/bin}"
@@ -127,7 +127,7 @@ gs_transcriptor_docker_ready() {
 	command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1
 }
 
-# Default mode (S7): gentle-shell on PATH -> daemon; else Docker running ->
+# Default mode (S7): gentle-shell found -> daemon; else Docker running ->
 # docker; else daemon with the local Pi.
 gs_transcriptor_default_mode() {
 	if command -v gentle-shell >/dev/null 2>&1; then
@@ -142,9 +142,9 @@ gs_transcriptor_default_mode() {
 # One-line reason the wizard shows for its default mode.
 gs_transcriptor_default_mode_note() {
 	if [ "${1:-}" = 'docker' ]; then
-		printf '%s' 'modo por defecto: docker (Docker está corriendo y gentle-shell no está en PATH)'
+		printf '%s' 'modo por defecto: docker (Docker está corriendo y no encontré gentle-shell)'
 	elif command -v gentle-shell >/dev/null 2>&1; then
-		printf '%s' 'modo por defecto: daemon (gentle-shell está en PATH)'
+		printf '%s' 'modo por defecto: daemon (encontré gentle-shell)'
 	else
 		printf '%s' 'modo por defecto: daemon (no hay gentle-shell ni Docker corriendo)'
 	fi
