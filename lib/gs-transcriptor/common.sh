@@ -16,6 +16,13 @@ GS_TRANSCRIPTOR_ENGINE_HOME="$GS_TRANSCRIPTOR_ENGINE_DIR/home"
 GS_TRANSCRIPTOR_ENGINE_PI="$GS_TRANSCRIPTOR_ENGINE_DIR/node_modules/.bin/pi"
 GS_TRANSCRIPTOR_ENGINE_SDK="$GS_TRANSCRIPTOR_ENGINE_DIR/node_modules/@earendil-works/pi-coding-agent"
 
+# The bundled Gentle Shell adds itself to PATH only in the shell profile, which a
+# desktop menu launch never reads. Appended last, so a gentle-shell on PATH wins.
+if ! command -v gentle-shell >/dev/null 2>&1 && [ -x "$HOME/.gentle-shell/bin/gentle-shell" ]; then
+	PATH="$PATH:$HOME/.gentle-shell/bin"
+	export PATH
+fi
+
 # Print a value safe to put in a KEY=VALUE shell file.
 gs_transcriptor_quote() {
 	case "$1" in

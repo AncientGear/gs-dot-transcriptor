@@ -32,7 +32,7 @@ Además:
 
 - Instala Electron con `npm` en `app/desktop` (requiere Node.js 22 o posterior y `npm`; la salida va a
   `$GS_TRANSCRIPTOR_HOME/logs/npm-install.log` y un error en español si falta o falla).
-- Si no encuentra `gentle-shell` en `PATH`, instala el motor Pi local
+- Si no encuentra `gentle-shell` en `PATH` ni en `~/.gentle-shell/bin`, instala el motor Pi local
   (`@earendil-works/pi-coding-agent` 1.8.0) en `$GS_TRANSCRIPTOR_HOME/engine/node_modules` y crea su home privado
   `engine/home` (`0700`). Con `gentle-shell` en `PATH` no instala motor: usa el tuyo.
 - Crea la entrada del menú: en Linux

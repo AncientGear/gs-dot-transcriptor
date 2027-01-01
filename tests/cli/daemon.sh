@@ -623,4 +623,24 @@ assert_no_line_prefix "$ELOG" "GS_DOT_ENGINE_HOME=" "gentle-shell must use the u
 assert_no_line_prefix "$ELOG" "GS_DOT_PI_SDK=" "gentle-shell must not set GS_DOT_PI_SDK"
 pass "gentle-shell keeps the host engine home and today's daemon env"
 
+# --- bundled gentle-shell outside PATH (menu launches skip the shell profile) --
+reset_scenario
+H=$(new_home bundled-gentle-shell)
+mkdir -p "$H/.gentle-shell/bin"
+printf '#!/bin/sh\nexit 0\n' >"$H/.gentle-shell/bin/gentle-shell"
+chmod +x "$H/.gentle-shell/bin/gentle-shell"
+run_install "$H" >/dev/null
+if ! out=$(STUB_PATH_BASE="/usr/bin:/bin" run_gs "$H" --reconfigure --mode daemon --gpu off --port 4523 --whisper-model base </dev/null 2>"$TMP_ROOT/err"); then
+	fail "bundled gentle-shell reconfigure failed: $out $(cat "$TMP_ROOT/err")"
+fi
+assert_file_contains "$H/.config/gs-transcriptor/install.env" "ENGINE='gentle-shell --'" "bundled gentle-shell is detected outside PATH"
+install_electron_stub "$H"
+# The app must inherit a PATH where the daemon can find the engine.
+printf '#!/bin/sh\ncommand -v gentle-shell >"$HOME/engine-path.log"\nexit 0\n' >"$H/.local/share/gs-transcriptor/app/desktop/node_modules/.bin/electron"
+if ! out=$(STUB_PATH_BASE="/usr/bin:/bin" run_gs "$H" </dev/null 2>"$TMP_ROOT/err"); then
+	fail "bundled gentle-shell launch failed: $out $(cat "$TMP_ROOT/err")"
+fi
+assert_eq "$(cat "$H/engine-path.log")" "$H/.gentle-shell/bin/gentle-shell" "the app finds the bundled gentle-shell"
+pass "a bundled gentle-shell outside PATH is detected and reaches the app"
+
 printf 'all tests passed\n'
