@@ -381,7 +381,8 @@ body.pip .panel { block-size: 100dvh; }
 .account-cancel:disabled { opacity: .55; cursor: default; }
 
 /* ---------------------------------------------------------------- interview settings (S6) */
-#pane-interview { overflow-y: auto; overscroll-behavior: contain; }
+#pane-interview { grid-template-columns: minmax(0, 1fr); overflow-y: auto; overscroll-behavior: contain; }
+#pane-interview .field { grid-template-columns: minmax(0, 1fr); }
 .interview-toggle { display: flex; align-items: flex-start; gap: .5rem; cursor: pointer; }
 .interview-toggle input { accent-color: var(--accent); margin-block-start: .2rem; }
 .interview-toggle span { display: grid; gap: .15rem; font-size: .88rem; }
